@@ -19,6 +19,13 @@ locations:
 salary: 100000-250000
 rate: 50
 
+# Default years of experience to use when bot encounters experience questions
+years_of_experience: 8
+
+# Interactive mode - pause and ask user for input when question can't be answered
+# Set to true to manually answer unknown questions, false to auto-skip them
+interactive_mode: true
+
 # --------- Optional Parameters -------
 uploads:
   Resume: [placeholder]
