@@ -1,526 +1,884 @@
-// LinkedIn Easy Apply Bot - Core Logic
-// Ported from Python Selenium bot to pure JavaScript DOM manipulation
+// LinkedIn Easy Apply Bot - Core Logic (v1.2.0)
+//
+// Rewritten for LinkedIn's 2026 "/jobs/search-results/" UI (obfuscated class
+// names, <dialog> based Easy Apply modal, text-only buttons). Every lookup is a
+// list of selectors so the older UI keeps working as a fallback.
+
+const BOT_SELECTORS = {
+  // One entry per job in the left-hand results list
+  jobCard: [
+    'div[role="button"][componentkey^="job-card-component-ref-"]',
+    'li[data-occludable-job-id]',
+    'div[data-job-id]',
+    '.job-card-container'
+  ],
+  // The scrollable container that holds the job cards
+  jobList: [
+    '[data-testid="lazy-column"]',
+    '.jobs-search-results-list',
+    '.scaffold-layout__list > div',
+    '.scaffold-layout__list'
+  ],
+  // Easy Apply button in the job detail pane
+  easyApply: [
+    'button[aria-label="Easy Apply to this job"]',
+    'button[aria-label^="Easy Apply"]',
+    'button.jobs-apply-button'
+  ],
+  // Modal containers (apply form, confirmations, success)
+  dialog: [
+    'dialog[open]',
+    '.jobs-easy-apply-modal',
+    '[role="dialog"]',
+    '[aria-modal="true"]'
+  ],
+  dismiss: [
+    'button[aria-label="Dismiss"]',
+    'button[data-test-modal-close-btn]',
+    'button.artdeco-modal__dismiss'
+  ],
+  nextPage: [
+    '[data-testid="pagination-controls-next-button-visible"]',
+    'button[aria-label="View next page"]',
+    'button[aria-label="Next"]'
+  ],
+  error: [
+    '[id^="error-message"]',
+    '.artdeco-inline-feedback--error',
+    '.artdeco-inline-feedback__message',
+    '[role="alert"]'
+  ]
+};
 
 class LinkedInEasyApplyBot {
   constructor(config) {
     this.config = config;
     this.running = false;
     this.stats = { applied: 0, skipped: 0 };
+    this.appliedThisRun = 0;
     this.appliedJobIDs = new Set();
     this.customAnswers = config.customAnswers || [];
+    this.maxApplications = parseInt(config.maxApplications, 10) || 25;
+    this.titleBlacklist = (config.titleBlacklist || '')
+      .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+    this.ui = null;
   }
+
+  // ---------------------------------------------------------------------------
+  // Lifecycle
+  // ---------------------------------------------------------------------------
 
   async start() {
     this.running = true;
-    console.log('LinkedIn Easy Apply Bot started');
+    this.createOverlay();
+    this.log('Bot started');
 
-    // Load previously applied jobs (last 2 days)
-    await this.loadAppliedJobs();
+    await this.loadState();
 
-    // Navigate to filtered search if needed (returns false if navigating)
     const onCorrectPage = await this.ensureCorrectSearchPage();
     if (!onCorrectPage) {
-      console.log('Navigating to correct page, bot will auto-restart...');
-      return; // Page is reloading, don't continue
+      this.log('Navigating to the filtered job search, the bot restarts after the page loads');
+      return;
     }
 
-    // Start the application loop
     await this.applicationLoop();
   }
 
-  async ensureCorrectSearchPage() {
-    // Build the correct search URL with keywords and location
-    const searchUrl = this.buildSearchUrl();
-
-    // Check if we're already on the correct search page
-    const currentParams = new URLSearchParams(window.location.search);
-    const targetParams = new URLSearchParams(new URL(searchUrl).search);
-
-    const currentKeywords = currentParams.get('keywords')?.toLowerCase() || '';
-    const targetKeywords = targetParams.get('keywords')?.toLowerCase() || '';
-    const currentLocation = currentParams.get('location')?.toLowerCase() || '';
-    const targetLocation = targetParams.get('location')?.toLowerCase() || '';
-
-    // If we're not on the right search page, navigate there
-    if (currentKeywords !== targetKeywords || currentLocation !== targetLocation) {
-      console.log(`Navigating to filtered search: ${searchUrl}`);
-
-      // Store flag to auto-restart after navigation
-      await chrome.storage.local.set({ shouldAutoStart: true });
-
-      // Navigate (this will reload the page and destroy current bot instance)
-      window.location.href = searchUrl;
-
-      // Stop execution here (page is reloading)
-      return false;
-    } else {
-      console.log('Already on correct search page');
-      return true;
-    }
-  }
-
-  buildSearchUrl() {
-    // Get positions and locations from config
-    const keywords = this.config.positions || '';
-    const location = this.config.locations || '';
-
-    // Build URL with encoded parameters
-    const baseUrl = 'https://www.linkedin.com/jobs/search/';
-    const params = new URLSearchParams();
-
-    if (keywords) {
-      params.append('keywords', keywords);
-    }
-
-    if (location) {
-      params.append('location', location);
-    }
-
-    // Add Easy Apply filter
-    params.append('f_AL', 'true');
-
-    return `${baseUrl}?${params.toString()}`;
-  }
-
-  async stop() {
+  async stop(reason) {
+    if (!this.running) return;
     this.running = false;
-    console.log('LinkedIn Easy Apply Bot stopped');
-
-    // Clear running state
+    this.log(reason ? `Bot stopped: ${reason}` : 'Bot stopped');
     await chrome.storage.local.set({ botRunning: false });
+    this.setOverlayStatus('Stopped');
   }
 
-  async loadAppliedJobs() {
-    const { appliedJobs } = await chrome.storage.local.get('appliedJobs');
-    if (appliedJobs) {
-      this.appliedJobIDs = new Set(appliedJobs);
-    }
+  async loadState() {
+    const { appliedJobs, stats } = await chrome.storage.local.get(['appliedJobs', 'stats']);
+    if (appliedJobs) this.appliedJobIDs = new Set(appliedJobs);
+    if (stats) this.stats = { applied: stats.applied || 0, skipped: stats.skipped || 0 };
   }
 
   async saveAppliedJob(jobID) {
+    if (!jobID) return;
     this.appliedJobIDs.add(jobID);
-    await chrome.storage.local.set({
-      appliedJobs: Array.from(this.appliedJobIDs)
-    });
+    // Keep the list bounded so storage does not grow forever
+    const list = Array.from(this.appliedJobIDs).slice(-2000);
+    await chrome.storage.local.set({ appliedJobs: list });
   }
 
+  // ---------------------------------------------------------------------------
+  // Navigation
+  // ---------------------------------------------------------------------------
+
+  buildKeywords() {
+    const positions = (this.config.positions || '')
+      .split(',').map(p => p.trim()).filter(Boolean);
+    if (positions.length <= 1) return positions[0] || '';
+    // LinkedIn supports boolean search: match any of the configured titles
+    return positions.map(p => (p.includes(' ') ? `"${p}"` : p)).join(' OR ');
+  }
+
+  buildSearchUrl() {
+    const params = new URLSearchParams();
+    const keywords = this.buildKeywords();
+    // LinkedIn only accepts a single location per search
+    const location = (this.config.locations || '').split(',')[0].trim();
+
+    if (keywords) params.append('keywords', keywords);
+    if (location) params.append('location', location);
+    params.append('f_AL', 'true'); // Easy Apply filter
+
+    return `https://www.linkedin.com/jobs/search/?${params.toString()}`;
+  }
+
+  // Returns true when the bot can run on the current page, false when it has
+  // triggered a navigation (the content script restarts the bot afterwards).
+  //
+  // LinkedIn rewrites the URL after loading (it redirects /jobs/search/ to
+  // /jobs/search-results/ and drops the "location" parameter). The old version
+  // compared the full URL every time and therefore navigated forever. We now
+  // only navigate when we are not on a job search page at all, or when the
+  // keywords clearly differ, and we never navigate twice in a short window.
+  async ensureCorrectSearchPage() {
+    const url = new URL(window.location.href);
+    const onSearchPage = /^\/jobs\/(search|search-results|collections)/.test(url.pathname);
+    const normalize = s => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const currentKeywords = normalize(url.searchParams.get('keywords'));
+    const wantedKeywords = normalize(this.buildKeywords());
+
+    const { lastAutoNav } = await chrome.storage.local.get('lastAutoNav');
+    const sinceNav = lastAutoNav ? Date.now() - lastAutoNav : Infinity;
+
+    if (onSearchPage) {
+      if (currentKeywords === wantedKeywords) {
+        this.log('Already on the filtered search page');
+        return true;
+      }
+      if (sinceNav < 120000) {
+        this.log('LinkedIn rewrote the search URL after navigation, continuing on this page');
+        return true;
+      }
+    } else if (sinceNav < 20000) {
+      // We navigated moments ago and still are not on a search page. Do not
+      // bounce again; run on whatever LinkedIn gave us.
+      this.log('Navigation guard triggered, staying on the current page');
+      return true;
+    }
+
+    const target = this.buildSearchUrl();
+    this.log(`Navigating to ${target}`);
+    await chrome.storage.local.set({ shouldAutoStart: true, lastAutoNav: Date.now() });
+    window.location.href = target;
+    return false;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Main loop
+  // ---------------------------------------------------------------------------
+
   async applicationLoop() {
+    let page = 1;
     while (this.running) {
       try {
-        // Scroll down to load all job cards
+        this.setOverlayStatus(`Scanning page ${page}`);
         await this.scrollJobsList();
 
-        // Get all job cards
-        const jobCards = this.getJobCards();
+        const jobIDs = this.getJobCards().map(c => this.getJobId(c)).filter(Boolean);
+        this.log(`Found ${jobIDs.length} job cards on page ${page}`);
 
-        console.log(`Found ${jobCards.length} job cards`);
+        if (jobIDs.length === 0) {
+          await this.sleep(3000);
+          const retry = this.getJobCards();
+          if (retry.length === 0) {
+            await this.stop('No job cards found. Open a LinkedIn job search and start again.');
+            return;
+          }
+        }
 
-        // Process each job card
-        for (const jobCard of jobCards) {
-          if (!this.running) break;
-
-          await this.processJobCard(jobCard);
-
-          // Random delay between jobs (human-like behavior)
+        for (const jobID of jobIDs) {
+          if (!this.running) return;
+          if (this.appliedThisRun >= this.maxApplications) {
+            await this.stop(`Reached the limit of ${this.maxApplications} applications for this run`);
+            return;
+          }
+          // Re-query the card each time: LinkedIn re-renders the list
+          const card = this.findCardById(jobID);
+          if (!card) continue;
+          await this.processJobCard(card, jobID);
           await this.sleep(this.randomDelay(2000, 4000));
         }
 
-        // Move to next page
         const hasNextPage = await this.goToNextPage();
         if (!hasNextPage) {
-          console.log('No more pages, stopping bot');
-          await this.stop();
-          break;
+          await this.stop('No more pages');
+          return;
         }
-
-        await this.sleep(3000); // Wait for page to load
-
+        page++;
       } catch (error) {
         console.error('Error in application loop:', error);
+        this.log(`Error: ${error.message}`);
+        await this.discardApplication();
         await this.sleep(5000);
       }
     }
   }
 
-  async scrollJobsList() {
-    const scrollContainer = document.querySelector('.jobs-search-results-list');
-    if (!scrollContainer) return;
+  getJobList() {
+    return this.queryFirst(document, BOT_SELECTORS.jobList);
+  }
 
-    // Scroll gradually to load all jobs
-    for (let i = 300; i < 3000; i += 100) {
-      scrollContainer.scrollTo(0, i);
-      await this.sleep(50);
+  async scrollJobsList() {
+    const list = this.getJobList();
+    if (!list) return;
+    const step = Math.max(200, Math.floor(list.clientHeight * 0.8));
+    for (let y = 0; y <= list.scrollHeight; y += step) {
+      list.scrollTo(0, y);
+      await this.sleep(120);
     }
+    list.scrollTo(0, 0);
+    await this.sleep(300);
   }
 
   getJobCards() {
-    const cards = document.querySelectorAll('div[data-job-id]');
-    return Array.from(cards);
+    for (const selector of BOT_SELECTORS.jobCard) {
+      const cards = Array.from(document.querySelectorAll(selector));
+      if (cards.length) return cards;
+    }
+    return [];
   }
 
-  async processJobCard(jobCard) {
-    try {
-      // Get job ID
-      const jobID = jobCard.getAttribute('data-job-id');
+  getJobId(card) {
+    const key = card.getAttribute('componentkey');
+    if (key && key.startsWith('job-card-component-ref-')) {
+      return key.replace('job-card-component-ref-', '');
+    }
+    return card.getAttribute('data-occludable-job-id')
+      || card.getAttribute('data-job-id')
+      || card.querySelector('[data-job-id]')?.getAttribute('data-job-id')
+      || null;
+  }
 
-      // Check if already applied
+  findCardById(jobID) {
+    return document.querySelector(`[componentkey="job-card-component-ref-${jobID}"]`)
+      || document.querySelector(`li[data-occludable-job-id="${jobID}"]`)
+      || document.querySelector(`div[data-job-id="${jobID}"]`);
+  }
+
+  // Title, company and "already applied" flag from a job card's visible text.
+  // New UI card text looks like:
+  //   "Selected, Title (Verified job)" / "Title" / "Company" / ... / "Applied" / "·" / "Easy Apply"
+  getCardInfo(card) {
+    const lines = (card.innerText || card.textContent || '')
+      .split('\n').map(s => s.trim()).filter(Boolean);
+    let title = (lines[0] || 'Unknown')
+      .replace(/^Selected,\s*/i, '')
+      .replace(/\s*\(Verified job\)\s*$/i, '')
+      .trim();
+    let idx = 1;
+    if (lines[1] && title === lines[1]) idx = 2;
+    const company = lines[idx] || 'Unknown';
+    const rest = lines.slice(idx + 1);
+    const applied = rest.some(l => /^Applied$/i.test(l)) || /\bApplied\b\s*·/.test(card.textContent);
+    return { title, company, applied };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Single job
+  // ---------------------------------------------------------------------------
+
+  async processJobCard(card, jobID) {
+    try {
       if (this.appliedJobIDs.has(jobID)) {
-        console.log(`Already applied to job ${jobID}, skipping`);
         return;
       }
 
-      // Check if job card shows "Applied"
-      if (jobCard.textContent.includes('Applied')) {
-        console.log(`Job ${jobID} already applied (detected from UI)`);
+      const { title, company, applied } = this.getCardInfo(card);
+
+      if (applied) {
+        this.log(`Already applied: ${title} at ${company}`);
         await this.saveAppliedJob(jobID);
         return;
       }
 
-      // Extract job details
-      const lines = jobCard.textContent.split('\n').filter(l => l.trim());
-      const jobTitle = lines[0] || 'Unknown';
-      const company = lines[1] || 'Unknown';
-
-      console.log(`Processing: ${jobTitle} at ${company}`);
-
-      // Check relevance
-      if (!this.isRelevantJob(jobTitle)) {
-        console.log(`Job not relevant: ${jobTitle}`);
+      if (!this.isRelevantJob(title)) {
+        this.log(`Skipping (title filter): ${title}`);
         this.updateStats('skipped');
+        await this.saveAppliedJob(jobID);
         return;
       }
 
-      // Click job card to load details
-      jobCard.scrollIntoView({ block: 'center' });
+      this.setOverlayStatus(`Opening: ${title}`);
+      card.scrollIntoView({ block: 'center' });
       await this.sleep(300);
-      jobCard.click();
-      await this.sleep(1500); // Wait for job details to load
+      card.click();
 
-      // Find Easy Apply button
-      const easyApplyButton = this.findEasyApplyButton();
+      // Wait until the detail pane shows this job
+      const loaded = await this.waitFor(() => {
+        const current = new URL(window.location.href).searchParams.get('currentJobId');
+        return (!current || current === jobID) && this.findEasyApplyButton();
+      }, 5000);
+
+      // The detail pane re-renders once more right after it appears; let it settle
+      if (loaded) await this.sleep(800);
+      const easyApplyButton = loaded ? this.findEasyApplyButton() : null;
       if (!easyApplyButton) {
-        console.log(`No Easy Apply button for job ${jobID}`);
+        this.log(`No Easy Apply button: ${title}`);
         this.updateStats('skipped');
-        await this.saveAppliedJob(jobID); // Mark as processed
+        await this.saveAppliedJob(jobID);
         return;
       }
 
-      // Click Easy Apply button
-      console.log(`Clicking Easy Apply for: ${jobTitle}`);
+      this.log(`Applying: ${title} at ${company}`);
       easyApplyButton.click();
-      await this.sleep(2000); // Wait for modal to open
 
-      // Fill out application
+      const opened = await this.waitFor(() => this.getApplyDialog(), 6000);
+      if (!opened) {
+        this.log(`Apply form did not open: ${title}`);
+        this.updateStats('skipped');
+        return;
+      }
+
       const success = await this.fillApplication();
 
       if (success) {
-        console.log(`✓ Successfully applied to: ${jobTitle}`);
+        this.appliedThisRun++;
+        this.log(`✓ Applied: ${title} at ${company}`);
         this.updateStats('applied');
         await this.saveAppliedJob(jobID);
       } else {
-        console.log(`✗ Failed to apply to: ${jobTitle}`);
+        this.log(`✗ Could not complete: ${title}`);
         this.updateStats('skipped');
+        await this.saveAppliedJob(jobID); // do not retry it every page scan
       }
-
     } catch (error) {
       console.error('Error processing job card:', error);
+      this.log(`Error on job ${jobID}: ${error.message}`);
       this.updateStats('skipped');
+      await this.discardApplication();
     }
   }
 
   isRelevantJob(jobTitle) {
     const titleLower = jobTitle.toLowerCase();
-
-    // Keywords from config
-    const positions = this.config.positions.split(',').map(p => p.trim().toLowerCase());
-
-    // Check if any position keyword is in title
+    if (this.titleBlacklist.some(word => titleLower.includes(word))) return false;
+    const positions = (this.config.positions || '')
+      .split(',').map(p => p.trim().toLowerCase()).filter(Boolean);
+    if (positions.length === 0) return true;
     return positions.some(pos => titleLower.includes(pos));
   }
 
   findEasyApplyButton() {
-    // Try multiple selectors
-    const selectors = [
-      'button.jobs-apply-button',
-      'button[aria-label*="Easy Apply"]'
-    ];
-
-    for (const selector of selectors) {
-      try {
-        const buttons = document.querySelectorAll(selector);
-        for (const button of buttons) {
-          if (button.offsetParent !== null && // is visible
-              !button.disabled &&
-              (button.textContent.includes('Easy Apply') ||
-               button.getAttribute('aria-label')?.includes('Easy Apply'))) {
-            return button;
-          }
-        }
-      } catch (e) {
-        // Try next selector
-      }
-    }
-
-    // Fallback: search all buttons for "Easy Apply" text
-    try {
-      const allButtons = document.querySelectorAll('button');
-      for (const button of allButtons) {
-        if (button.offsetParent !== null &&
-            !button.disabled &&
-            button.textContent.includes('Easy Apply')) {
+    for (const selector of BOT_SELECTORS.easyApply) {
+      for (const button of document.querySelectorAll(selector)) {
+        if (this.isVisible(button) && !button.disabled && !this.getApplyDialog()?.contains(button)) {
           return button;
         }
       }
-    } catch (e) {
-      console.error('Error finding Easy Apply button:', e);
     }
-
-    return null;
-  }
-
-  async fillApplication() {
-    try {
-      let maxAttempts = 20; // Prevent infinite loops
-      let attempts = 0;
-
-      while (attempts < maxAttempts && this.running) {
-        attempts++;
-        await this.sleep(500);
-
-        // Fill out any form fields
-        await this.fillFormFields();
-
-        // Check for buttons
-        const submitButton = this.findButton('Submit application');
-        const nextButton = this.findButton('Continue to next step');
-        const reviewButton = this.findButton('Review your application');
-
-        if (submitButton) {
-          console.log('Submitting application');
-          submitButton.click();
-          await this.sleep(2000);
-
-          // Check if submitted
-          if (this.isApplicationSubmitted()) {
-            await this.closeModal();
-            return true;
-          }
-        } else if (reviewButton) {
-          console.log('Clicking Review button');
-          reviewButton.click();
-          await this.sleep(1000);
-        } else if (nextButton) {
-          console.log('Clicking Next button');
-          nextButton.click();
-          await this.sleep(1000);
-        } else {
-          // No buttons found, might be done or stuck
-          console.log('No action buttons found');
-          break;
-        }
-
-        // Check for errors
-        const errors = document.querySelectorAll('.artdeco-inline-feedback__message');
-        if (errors.length > 0) {
-          console.log(`Found ${errors.length} error(s), attempting to fix...`);
-          // Try to answer unanswered questions
-          await this.fillFormFields();
-          await this.sleep(1000);
-        }
-      }
-
-      // If we get here, something went wrong
-      console.log('Failed to complete application');
-      await this.closeModal();
-      return false;
-
-    } catch (error) {
-      console.error('Error filling application:', error);
-      await this.closeModal();
-      return false;
-    }
-  }
-
-  async fillFormFields() {
-    // Find all form sections
-    const formSections = document.querySelectorAll('.jobs-easy-apply-form-section__grouping');
-
-    for (const section of formSections) {
-      try {
-        const question = section.textContent;
-
-        // Phone number field
-        if (question.includes('Mobile phone number') || question.includes('Phone number')) {
-          const input = section.querySelector('input[type="tel"], input[type="text"]');
-          if (input && !input.value) {
-            input.value = this.config.phone;
-            input.dispatchEvent(new Event('input', { bubbles: true }));
-            input.dispatchEvent(new Event('change', { bubbles: true }));
-            console.log('Filled phone number');
-          }
-          continue;
-        }
-
-        // Get answer for this question
-        const answer = this.getAnswer(question);
-        if (!answer) {
-          console.log(`No answer found for: ${question.substring(0, 50)}...`);
-          continue;
-        }
-
-        // Fill based on field type
-        await this.fillField(section, answer);
-
-      } catch (error) {
-        console.error('Error filling field:', error);
-      }
-    }
-  }
-
-  async fillField(section, answer) {
-    // Try dropdown
-    const dropdown = section.querySelector('button[aria-haspopup="listbox"]');
-    if (dropdown) {
-      dropdown.click();
-      await this.sleep(300);
-
-      // Find option by text content
-      const options = document.querySelectorAll('li[role="option"]');
-      for (const option of options) {
-        if (option.textContent.trim().toLowerCase().includes(answer.toLowerCase())) {
-          option.click();
-          return;
-        }
-      }
-    }
-
-    // Try radio buttons
-    const radios = section.querySelectorAll('input[type="radio"]');
-    for (const radio of radios) {
-      const label = radio.closest('label') || radio.nextElementSibling;
-      if (label && label.textContent.toLowerCase().includes(answer.toLowerCase())) {
-        radio.click();
-        return;
-      }
-    }
-
-    // Try text input
-    const textInput = section.querySelector('input[type="text"], textarea');
-    if (textInput && !textInput.value) {
-      textInput.value = answer;
-      textInput.dispatchEvent(new Event('input', { bubbles: true }));
-      textInput.dispatchEvent(new Event('change', { bubbles: true }));
-      return;
-    }
-  }
-
-  getAnswer(question) {
-    const questionLower = question.toLowerCase();
-
-    // Special case: "how many years of work experience" - always use 8
-    if (questionLower.includes('how many years of work experience') ||
-        questionLower.includes("how many years' work experience")) {
-      return '8';
-    }
-
-    // Check custom answers
-    for (const qa of this.customAnswers) {
-      if (qa.keywords.some(keyword => questionLower.includes(keyword.toLowerCase()))) {
-        return qa.answer;
-      }
-    }
-
-    // Fallback defaults
-    if (questionLower.includes('experience')) {
-      return this.config.experienceYears?.toString() || '8';
-    }
-
-    if (questionLower.includes('salary') || questionLower.includes('compensation')) {
-      return this.config.salary || '100000-150000';
-    }
-
-    if (questionLower.includes('are you') || questionLower.includes('do you')) {
-      return 'Yes';
-    }
-
-    return null;
-  }
-
-  findButton(ariaLabel) {
-    const buttons = document.querySelectorAll(`button[aria-label="${ariaLabel}"]`);
-    for (const button of buttons) {
-      if (button.offsetParent !== null && !button.disabled) {
+    // Fallback: any visible button whose own text is "Easy Apply"
+    for (const button of document.querySelectorAll('button')) {
+      if (this.isVisible(button) && !button.disabled && /^Easy Apply$/i.test(button.textContent.trim())) {
         return button;
       }
     }
     return null;
   }
 
-  isApplicationSubmitted() {
-    // Check for success message
-    const pageSource = document.body.textContent;
-    return pageSource.includes('application was sent') ||
-           pageSource.includes('Application submitted');
+  // ---------------------------------------------------------------------------
+  // Easy Apply modal
+  // ---------------------------------------------------------------------------
+
+  getDialogs() {
+    for (const selector of BOT_SELECTORS.dialog) {
+      const dialogs = Array.from(document.querySelectorAll(selector)).filter(d => this.isVisible(d));
+      if (dialogs.length) return dialogs;
+    }
+    return [];
   }
 
-  async closeModal() {
-    try {
-      // Find close button
-      const closeSelectors = [
-        'button[aria-label="Dismiss"]',
-        'button[data-test-modal-close-btn]',
-        'button.artdeco-modal__dismiss'
-      ];
+  // The apply form itself (not the "Save this application?" confirmation)
+  getApplyDialog() {
+    const dialogs = this.getDialogs();
+    return dialogs.find(d => /Apply to |\d+\/\d+ pages|Submit application|Review your application|application was sent|Application sent/i.test(d.textContent))
+      || null;
+  }
 
-      for (const selector of closeSelectors) {
-        const button = document.querySelector(selector);
-        if (button && button.offsetParent !== null) {
-          button.click();
-          await this.sleep(500);
+  getProgress(dialog) {
+    const m = dialog?.textContent.match(/(\d+)\s*\/\s*(\d+) pages/);
+    return m ? `${m[1]}/${m[2]}` : null;
+  }
 
-          // Handle "Discard" confirmation
-          const discardButton = document.querySelector('button[data-test-dialog-primary-btn]');
-          if (discardButton) {
-            discardButton.click();
-            await this.sleep(500);
-          }
-          return;
-        }
+  isSuccessDialog(dialog) {
+    if (!dialog) return false;
+    const text = dialog.textContent;
+    const hasSubmit = !!this.findButton(dialog, ['Submit application']);
+    return !hasSubmit && /application was sent|application sent|application submitted|you applied|successfully applied/i.test(text);
+  }
+
+  async fillApplication() {
+    const maxSteps = 15;
+    let stuckCount = 0;
+
+    for (let step = 0; step < maxSteps && this.running; step++) {
+      await this.sleep(800);
+      let dialog = this.getApplyDialog();
+
+      if (!dialog) {
+        // The modal closed on its own. That only happens after a submission.
+        return step > 0;
+      }
+      if (this.isSuccessDialog(dialog)) {
+        await this.closeSuccessDialog();
+        return true;
       }
 
-      // Try ESC key
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27 }));
-      await this.sleep(500);
+      await this.fillFormFields(dialog);
+      await this.sleep(300);
 
-    } catch (error) {
-      console.error('Error closing modal:', error);
-    }
-  }
+      const submitButton = this.findButton(dialog, ['Submit application', 'Submit']);
+      const reviewButton = this.findButton(dialog, ['Review', 'Review your application']);
+      const nextButton = this.findButton(dialog, ['Next', 'Continue', 'Continue to next step']);
+      const button = submitButton || reviewButton || nextButton;
 
-  async goToNextPage() {
-    const nextButton = document.querySelector('button[aria-label="View next page"]');
-    if (nextButton && !nextButton.disabled) {
-      nextButton.click();
-      return true;
+      if (!button) {
+        this.log('No Next/Review/Submit button found in the apply form');
+        break;
+      }
+
+      const progressBefore = this.getProgress(dialog);
+      this.setOverlayStatus(submitButton ? 'Submitting application' : `Form step ${progressBefore || step + 1}`);
+      button.click();
+      await this.sleep(submitButton ? 2500 : 1200);
+
+      dialog = this.getApplyDialog();
+
+      if (submitButton) {
+        if (!dialog || this.isSuccessDialog(dialog)) {
+          await this.closeSuccessDialog();
+          return true;
+        }
+      }
+      if (!dialog) return !!submitButton;
+
+      const errors = this.getVisibleErrors(dialog);
+      const progressAfter = this.getProgress(dialog);
+      if (errors.length) {
+        this.log(`Form errors: ${errors.join(' | ').slice(0, 200)}`);
+      }
+      if (progressAfter === progressBefore && progressBefore !== null) {
+        stuckCount++;
+        if (stuckCount >= 2) {
+          this.log('Stuck on a form step (unanswered required question), giving up on this job');
+          break;
+        }
+      } else {
+        stuckCount = 0;
+      }
     }
+
+    await this.discardApplication();
     return false;
   }
 
-  updateStats(type) {
-    if (type === 'applied') {
-      this.stats.applied++;
-    } else if (type === 'skipped') {
-      this.stats.skipped++;
+  async closeSuccessDialog() {
+    for (let i = 0; i < 3; i++) {
+      const dialogs = this.getDialogs();
+      if (!dialogs.length) return;
+      const top = dialogs[dialogs.length - 1];
+      const done = this.findButton(top, ['Done', 'Not now', 'Dismiss'])
+        || this.queryFirst(top, BOT_SELECTORS.dismiss);
+      if (!done) break;
+      done.click();
+      await this.sleep(800);
+    }
+    await this.discardApplication();
+  }
+
+  // Close whatever modal is open without submitting
+  async discardApplication() {
+    for (let i = 0; i < 4; i++) {
+      const dialogs = this.getDialogs();
+      if (!dialogs.length) return;
+      const top = dialogs[dialogs.length - 1];
+
+      const discard = this.findButton(top, ['Discard', 'Discard application'])
+        || top.querySelector('button[data-test-dialog-primary-btn]');
+      if (discard) { discard.click(); await this.sleep(800); continue; }
+
+      const done = this.findButton(top, ['Done']);
+      if (done) { done.click(); await this.sleep(800); continue; }
+
+      const dismiss = this.queryFirst(top, BOT_SELECTORS.dismiss);
+      if (dismiss) { dismiss.click(); await this.sleep(800); continue; }
+
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true }));
+      await this.sleep(800);
+    }
+  }
+
+  getVisibleErrors(dialog) {
+    for (const selector of BOT_SELECTORS.error) {
+      const els = Array.from(dialog.querySelectorAll(selector))
+        .filter(el => this.isVisible(el) && el.textContent.trim());
+      if (els.length) return els.map(el => el.textContent.trim());
+    }
+    return [];
+  }
+
+  // ---------------------------------------------------------------------------
+  // Form filling
+  // ---------------------------------------------------------------------------
+
+  async fillFormFields(dialog) {
+    const controls = Array.from(dialog.querySelectorAll('input, select, textarea'))
+      .filter(c => !['hidden', 'submit', 'button', 'file', 'search'].includes(c.type))
+      .filter(c => this.isVisible(c));
+
+    const handledGroups = new Set();
+
+    for (const control of controls) {
+      try {
+        if (control.type === 'radio') {
+          const groupKey = control.name || control.closest('fieldset') || control.parentElement;
+          if (handledGroups.has(groupKey)) continue;
+          handledGroups.add(groupKey);
+          await this.fillRadioGroup(control, dialog);
+        } else if (control.type === 'checkbox') {
+          await this.fillCheckbox(control);
+        } else if (control.tagName === 'SELECT') {
+          await this.fillSelect(control);
+        } else {
+          await this.fillTextInput(control);
+        }
+      } catch (error) {
+        console.error('Error filling field:', error);
+      }
+    }
+  }
+
+  // Collect every piece of text that labels a control: aria-label, <label>,
+  // the fieldset legend, or the question paragraph just above the field.
+  getQuestionText(control) {
+    const parts = [];
+    const aria = control.getAttribute('aria-label');
+    if (aria) parts.push(aria);
+    if (control.labels) {
+      for (const label of control.labels) parts.push(label.textContent);
+    }
+    const fieldset = control.closest('fieldset');
+    if (fieldset) {
+      parts.push(fieldset.querySelector('legend')?.textContent || '');
+      parts.push(fieldset.previousElementSibling?.textContent || '');
+    }
+    const grouping = control.closest('.jobs-easy-apply-form-section__grouping, .fb-dash-form-element');
+    if (grouping) parts.push(grouping.querySelector('label, legend')?.textContent || '');
+
+    if (!parts.join('').trim()) {
+      let el = control;
+      for (let i = 0; i < 5 && el.parentElement; i++) {
+        el = el.parentElement;
+        const text = el.querySelector('p, label, legend, span')?.textContent?.trim();
+        if (text) { parts.push(text); break; }
+      }
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  getOptionText(radio, group) {
+    const label = radio.labels?.[0];
+    if (label && label.textContent.trim()) return label.textContent.trim();
+    let el = radio;
+    for (let i = 0; i < 5 && el.parentElement && el.parentElement !== group; i++) {
+      el = el.parentElement;
+      const text = el.textContent.trim();
+      if (text) return text;
+    }
+    return '';
+  }
+
+  async fillRadioGroup(firstRadio, dialog) {
+    const group = firstRadio.closest('fieldset') || firstRadio.parentElement?.parentElement || dialog;
+    let radios = Array.from(group.querySelectorAll('input[type="radio"]'));
+    if (firstRadio.name) radios = radios.filter(r => r.name === firstRadio.name);
+    if (!radios.length || radios.some(r => r.checked)) return; // already answered (e.g. resume picker)
+
+    const question = this.getQuestionText(firstRadio);
+    const options = radios.map(r => ({ radio: r, text: this.getOptionText(r, group) }));
+    const optionTexts = options.map(o => o.text);
+    const answer = this.getAnswer(question, optionTexts);
+
+    let pick = answer ? options.find(o => this.textMatches(o.text, answer)) : null;
+    if (!pick) {
+      await this.recordUnanswered(question, optionTexts);
+      pick = options.find(o => /^yes$/i.test(o.text)) || options[0];
+    }
+    if (pick) {
+      pick.radio.click();
+      if (!pick.radio.checked) {
+        pick.radio.checked = true;
+        pick.radio.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      this.log(`Answered "${question.slice(0, 60)}" → ${pick.text}`);
+      await this.sleep(200);
+    }
+  }
+
+  async fillCheckbox(checkbox) {
+    if (checkbox.checked) return;
+    const question = this.getQuestionText(checkbox);
+    const answer = this.getAnswer(question, []);
+    // Only tick boxes we have an explicit "yes" for (agreements, etc.)
+    if (answer && /^(yes|true|agree)$/i.test(answer)) {
+      checkbox.click();
+      this.log(`Checked "${question.slice(0, 60)}"`);
+    }
+  }
+
+  async fillSelect(select) {
+    const options = Array.from(select.options);
+    const placeholderIndex = options.findIndex(o => /select an option|^select|choose|^$/i.test(o.text.trim()) || o.value === '');
+    const alreadySelected = select.selectedIndex >= 0 && select.selectedIndex !== placeholderIndex && select.value !== '';
+    if (alreadySelected) return;
+
+    const question = this.getQuestionText(select);
+    const optionTexts = options.map(o => o.text.trim());
+    const answer = this.getAnswer(question, optionTexts);
+
+    let option = answer ? options.find(o => this.textMatches(o.text, answer)) : null;
+    if (!option) {
+      await this.recordUnanswered(question, optionTexts);
+      const real = options.filter((o, i) => i !== placeholderIndex && o.value !== '');
+      // Only guess for yes/no style questions or very short lists. Never pick a
+      // random school, month or year just to get past the step.
+      option = real.find(o => /^yes$/i.test(o.text.trim())) || (real.length <= 4 ? real[0] : null);
+    }
+    if (option) {
+      this.setNativeValue(select, option.value);
+      this.log(`Selected "${question.slice(0, 60)}" → ${option.text.trim()}`);
+      await this.sleep(200);
+    }
+  }
+
+  async fillTextInput(input) {
+    if (input.value && input.value.trim()) return;
+    if (input.readOnly || input.disabled) return;
+
+    const question = this.getQuestionText(input);
+    const q = question.toLowerCase();
+    let answer = null;
+
+    if (input.type === 'tel' || /phone/.test(q)) {
+      answer = this.config.phone;
+    } else {
+      answer = this.getAnswer(question, []);
     }
 
-    // Save stats
-    chrome.storage.local.set({ stats: this.stats });
+    const numeric = input.type === 'number' || /numeric|decimal/.test(input.inputMode || '') || /numeric|decimal/.test(input.getAttribute('aria-describedby') || '');
+    if (!answer && numeric) {
+      answer = String(this.config.experienceYears || '8');
+    }
+    if (!answer) {
+      if (input.required || /\*\s*$/.test(question)) {
+        await this.recordUnanswered(question, []);
+      }
+      return;
+    }
+    if (numeric) answer = String(answer).replace(/[^\d.]/g, '') || String(this.config.experienceYears || '8');
 
-    // Notify popup
-    chrome.runtime.sendMessage({
-      action: 'UPDATE_STATS',
-      stats: this.stats
-    });
+    this.setNativeValue(input, answer);
+    this.log(`Filled "${question.slice(0, 60)}" → ${answer}`);
+    await this.sleep(200);
+  }
+
+  // React keeps its own copy of the value; use the native setter so the
+  // framework sees the change and re-validates the field.
+  setNativeValue(element, value) {
+    const proto = element.tagName === 'TEXTAREA'
+      ? HTMLTextAreaElement.prototype
+      : element.tagName === 'SELECT'
+        ? HTMLSelectElement.prototype
+        : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    element.focus();
+    if (setter) setter.call(element, value); else element.value = value;
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+    element.blur();
+  }
+
+  textMatches(optionText, answer) {
+    const a = String(answer).trim().toLowerCase();
+    const o = String(optionText).trim().toLowerCase();
+    if (!a || !o) return false;
+    if (o === a) return true;
+    const escaped = a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|\\b)${escaped}(\\b|$)`, 'i').test(o);
+  }
+
+  getAnswer(question, optionTexts) {
+    const q = question.toLowerCase();
+    if (!q) return null;
+    // For dropdowns/radios an answer only counts if it is one of the options
+    const fits = answer => !optionTexts.length || optionTexts.some(t => this.textMatches(t, answer));
+    const isGeneric = qa => (qa.keywords || []).every(k => /^(are you|do you|have you|can you|will you)$/i.test(k.trim()));
+    const matchCustom = list => {
+      for (const qa of list) {
+        const keywords = (qa.keywords || []).map(k => k.toLowerCase());
+        if (keywords.length && keywords.some(keyword => q.includes(keyword)) && fits(qa.answer)) {
+          return qa.answer;
+        }
+      }
+      return null;
+    };
+
+    if (/how many years/.test(q)) {
+      return String(this.config.experienceYears || '8');
+    }
+
+    // 1. Specific saved answers win over everything
+    const specific = matchCustom(this.customAnswers.filter(qa => !isGeneric(qa)));
+    if (specific) return specific;
+
+    // 2. Personal details from the config
+    if (this.config.fullName && /legal name|full name|your name|signature|type your name|print name/.test(q)) {
+      return this.config.fullName;
+    }
+    if (this.config.city && !optionTexts.length && /\b(city|location|where (are|do) you (live|reside|located)|address)\b/.test(q)) {
+      return this.config.city;
+    }
+    if (!optionTexts.length && /phone/.test(q)) {
+      return this.config.phone;
+    }
+
+    // 3. Questions where a default "Yes" would be a false statement
+    if (/former employee|current(ly)? (an? )?employee|currently employed|previously (worked|employed|applied)|relative|related to anyone|conflict of interest|felony|convicted|non-?compete|restrictive covenant|terminated/.test(q)) {
+      return fits('No') ? 'No' : null;
+    }
+
+    // 4. Generic "are you / do you / have you" catch-alls from the saved answers
+    const generic = matchCustom(this.customAnswers.filter(isGeneric));
+    if (generic) return generic;
+
+    // 5. Built-in fallbacks
+    if (q.includes('experience') && !optionTexts.length) {
+      return String(this.config.experienceYears || '8');
+    }
+    if (/salary|compensation/.test(q) && !optionTexts.length) {
+      return this.config.salary || '100000';
+    }
+    if (/\b(are you|do you|have you|can you|will you be able|able to)\b/.test(q) && fits('Yes')) {
+      return 'Yes';
+    }
+    return null;
+  }
+
+  async recordUnanswered(question, options) {
+    if (!question) return;
+    try {
+      const { unansweredQuestions = [] } = await chrome.storage.local.get('unansweredQuestions');
+      const existing = unansweredQuestions.find(u => u.question === question);
+      if (existing) {
+        existing.count = (existing.count || 1) + 1;
+      } else {
+        unansweredQuestions.push({ question, options: options.slice(0, 10), count: 1 });
+      }
+      await chrome.storage.local.set({ unansweredQuestions: unansweredQuestions.slice(-100) });
+      this.log(`No saved answer for: "${question.slice(0, 80)}"`);
+    } catch (e) {
+      console.error('Could not record unanswered question', e);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Pagination
+  // ---------------------------------------------------------------------------
+
+  async goToNextPage() {
+    const nextButton = this.queryFirst(document, BOT_SELECTORS.nextPage);
+    if (!nextButton || nextButton.disabled || !this.isVisible(nextButton)) return false;
+
+    const firstBefore = this.getJobCards()[0] ? this.getJobId(this.getJobCards()[0]) : null;
+    nextButton.click();
+
+    const changed = await this.waitFor(() => {
+      const cards = this.getJobCards();
+      return cards.length > 0 && this.getJobId(cards[0]) !== firstBefore;
+    }, 10000);
+
+    if (!changed) {
+      this.log('Next page did not load');
+      return false;
+    }
+    await this.sleep(1500);
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Helpers
+  // ---------------------------------------------------------------------------
+
+  findButton(root, texts) {
+    const wanted = texts.map(t => t.toLowerCase());
+    const buttons = Array.from(root.querySelectorAll('button')).filter(b => this.isVisible(b) && !b.disabled);
+    for (const text of wanted) {
+      const match = buttons.find(b =>
+        b.textContent.trim().toLowerCase() === text ||
+        (b.getAttribute('aria-label') || '').trim().toLowerCase() === text);
+      if (match) return match;
+    }
+    return null;
+  }
+
+  queryFirst(root, selectors) {
+    for (const selector of selectors) {
+      try {
+        const el = root.querySelector(selector);
+        if (el && this.isVisible(el)) return el;
+      } catch (e) { /* invalid selector in this DOM, try next */ }
+    }
+    return null;
+  }
+
+  isVisible(el) {
+    if (!el) return false;
+    if (el.closest('[aria-hidden="true"]')) return false;
+    const rects = el.getClientRects();
+    if (!rects.length) return false;
+    const style = window.getComputedStyle(el);
+    return style.visibility !== 'hidden' && style.display !== 'none';
+  }
+
+  async waitFor(predicate, timeoutMs, intervalMs = 250) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        const result = predicate();
+        if (result) return result;
+      } catch (e) { /* keep waiting */ }
+      await this.sleep(intervalMs);
+    }
+    return null;
+  }
+
+  updateStats(type) {
+    if (type === 'applied') this.stats.applied++;
+    else if (type === 'skipped') this.stats.skipped++;
+    chrome.storage.local.set({ stats: this.stats });
+    try {
+      chrome.runtime.sendMessage({ action: 'UPDATE_STATS', stats: this.stats }).catch(() => {});
+    } catch (e) { /* popup closed */ }
+    this.renderOverlayStats();
+  }
+
+  log(message) {
+    const line = `[EasyApplyBot] ${message}`;
+    console.log(line);
+    if (this.ui) {
+      const item = document.createElement('div');
+      item.textContent = message;
+      this.ui.log.prepend(item);
+      while (this.ui.log.children.length > 8) this.ui.log.lastChild.remove();
+    }
   }
 
   sleep(ms) {
@@ -529,6 +887,46 @@ class LinkedInEasyApplyBot {
 
   randomDelay(min, max) {
     return Math.floor(Math.random() * (max - min + 1)) + min;
+  }
+
+  // ---------------------------------------------------------------------------
+  // On-page status overlay
+  // ---------------------------------------------------------------------------
+
+  createOverlay() {
+    const existing = document.getElementById('easy-apply-bot-overlay');
+    if (existing) existing.remove();
+
+    const box = document.createElement('div');
+    box.id = 'easy-apply-bot-overlay';
+    box.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;width:300px;background:#1b1f23;color:#e6edf3;font:12px/1.4 -apple-system,Segoe UI,sans-serif;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.4);padding:10px 12px;';
+    box.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+        <strong style="font-size:13px;">Easy Apply Bot</strong>
+        <button id="easy-apply-bot-stop" style="background:#d93025;color:#fff;border:0;border-radius:4px;padding:3px 8px;cursor:pointer;font-size:11px;">Stop</button>
+      </div>
+      <div id="easy-apply-bot-status" style="color:#8ab4f8;margin-bottom:4px;">Starting…</div>
+      <div id="easy-apply-bot-stats" style="color:#9aa0a6;margin-bottom:6px;"></div>
+      <div id="easy-apply-bot-log" style="max-height:120px;overflow:hidden;color:#c9d1d9;border-top:1px solid #30363d;padding-top:6px;"></div>`;
+    document.body.appendChild(box);
+
+    this.ui = {
+      box,
+      status: box.querySelector('#easy-apply-bot-status'),
+      stats: box.querySelector('#easy-apply-bot-stats'),
+      log: box.querySelector('#easy-apply-bot-log')
+    };
+    box.querySelector('#easy-apply-bot-stop').addEventListener('click', () => this.stop('stopped from overlay'));
+    this.renderOverlayStats();
+  }
+
+  setOverlayStatus(text) {
+    if (this.ui) this.ui.status.textContent = text;
+  }
+
+  renderOverlayStats() {
+    if (!this.ui) return;
+    this.ui.stats.textContent = `This run: ${this.appliedThisRun}/${this.maxApplications} applied · Total applied ${this.stats.applied} · skipped ${this.stats.skipped}`;
   }
 }
 

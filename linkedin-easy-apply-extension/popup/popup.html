@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LinkedIn Easy Apply Bot</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>LinkedIn Easy Apply Bot</h1>
+      <p class="subtitle">Automate your job applications</p>
+    </header>
+
+    <!-- Status Section -->
+    <div class="status-section">
+      <div class="status-badge" id="status-badge">
+        <span class="status-dot"></span>
+        <span id="status-text">Not Running</span>
+      </div>
+      <div class="stats">
+        <div class="stat">
+          <span class="stat-value" id="applied-count">0</span>
+          <span class="stat-label">Applied</span>
+        </div>
+        <div class="stat">
+          <span class="stat-value" id="skipped-count">0</span>
+          <span class="stat-label">Skipped</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Tabs -->
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="control">Control</button>
+      <button class="tab-btn" data-tab="config">Config</button>
+      <button class="tab-btn" data-tab="answers">Answers</button>
+    </div>
+
+    <!-- Tab Content -->
+    <div class="tab-content">
+      <!-- Control Tab -->
+      <div class="tab-pane active" id="control-tab">
+        <div class="control-buttons">
+          <button id="start-btn" class="btn btn-primary">Start Bot</button>
+          <button id="stop-btn" class="btn btn-secondary" disabled>Stop Bot</button>
+        </div>
+        <div class="info-box">
+          <p><strong>Instructions:</strong></p>
+          <ol>
+            <li>Configure your preferences in the Config tab</li>
+            <li>Navigate to LinkedIn job search</li>
+            <li>Click "Start Bot" to begin auto-applying</li>
+          </ol>
+          <p id="last-status" style="margin-top:8px;color:#555;"></p>
+        </div>
+      </div>
+
+      <!-- Config Tab -->
+      <div class="tab-pane" id="config-tab">
+        <form id="config-form">
+          <div class="form-group">
+            <label for="positions">Job Keywords (comma-separated)</label>
+            <input type="text" id="positions" placeholder="Data Analyst, Analytics Manager" required>
+            <small>Searched as "A OR B"; job titles must contain one of them.</small>
+          </div>
+
+          <div class="form-group">
+            <label for="locations">Locations (comma-separated)</label>
+            <input type="text" id="locations" placeholder="United States" required>
+            <small>LinkedIn searches one location at a time; the first one is used.</small>
+          </div>
+
+          <div class="form-group">
+            <label for="full-name">Full Name</label>
+            <input type="text" id="full-name" placeholder="Jane Doe">
+            <small>Used for "type your legal name" certification fields.</small>
+          </div>
+
+          <div class="form-group">
+            <label for="city">City &amp; State</label>
+            <input type="text" id="city" placeholder="Wilmington, NC">
+            <small>Used for "City", "Location" and "City &amp; State" questions.</small>
+          </div>
+
+          <div class="form-group">
+            <label for="phone">Phone Number</label>
+            <input type="tel" id="phone" placeholder="123-456-7890" required>
+          </div>
+
+          <div class="form-group">
+            <label for="salary">Desired Salary Range</label>
+            <input type="text" id="salary" placeholder="100000-150000" required>
+          </div>
+
+          <div class="form-group">
+            <label for="experience-years">Years of Experience</label>
+            <input type="number" id="experience-years" value="8" min="0" max="50" required>
+            <small>Default answer for "how many years of work experience" questions</small>
+          </div>
+
+          <div class="form-group">
+            <label for="max-applications">Max applications per run</label>
+            <input type="number" id="max-applications" value="25" min="1" max="200" required>
+            <small>The bot stops itself after this many applications.</small>
+          </div>
+
+          <div class="form-group">
+            <label for="title-blacklist">Skip titles containing (comma-separated, optional)</label>
+            <input type="text" id="title-blacklist" placeholder="Director, VP, Intern">
+          </div>
+
+          <div class="form-group">
+            <label for="resume">Resume (PDF, optional)</label>
+            <input type="file" id="resume" accept=".pdf">
+            <small id="resume-status" class="file-status">LinkedIn uses the resume already saved on your profile.</small>
+          </div>
+
+          <div class="form-group">
+            <label for="cover-letter">Cover Letter (PDF - Optional)</label>
+            <input type="file" id="cover-letter" accept=".pdf">
+            <small id="cover-letter-status" class="file-status"></small>
+          </div>
+
+          <button type="submit" class="btn btn-primary">Save Configuration</button>
+        </form>
+      </div>
+
+      <!-- Answers Tab -->
+      <div class="tab-pane" id="answers-tab">
+        <div class="info-box">
+          <p>Pre-loaded answers from template. You can customize them here.</p>
+        </div>
+        <div id="answers-list">
+          <!-- Dynamically populated -->
+        </div>
+        <div class="form-group" style="margin-top:12px;">
+          <label>Add an answer</label>
+          <input type="text" id="new-keywords" placeholder="keywords, comma-separated (matched against the question)">
+          <input type="text" id="new-answer" placeholder="answer" style="margin-top:6px;">
+          <button id="add-answer-btn" class="btn btn-secondary" style="margin-top:6px;">Add Answer</button>
+        </div>
+        <button id="reset-answers-btn" class="btn btn-secondary">Reset to Default</button>
+
+        <h3 style="margin-top:16px;font-size:14px;">Unanswered questions</h3>
+        <div class="info-box">
+          <p>Questions the bot had no saved answer for. Fill one in to save it as a new answer.</p>
+        </div>
+        <div id="unanswered-list"></div>
+        <button id="clear-unanswered-btn" class="btn btn-secondary">Clear List</button>
+      </div>
+    </div>
+
+    <footer>
+      <p class="warning">⚠️ Use responsibly. Automation may violate LinkedIn ToS.</p>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

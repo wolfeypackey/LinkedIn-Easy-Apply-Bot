@@ -1,122 +1,112 @@
 // Content script - Runs on LinkedIn pages
-// Receives messages from background script and controls the bot
+// Receives messages from the background script / popup and controls the bot
 
 let bot = null;
 
-// Listen for messages from background script
-chrome.runtime.onMessage.addListener(async (message, sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === 'START_BOT') {
-    await startBot();
+    startBot();
+    sendResponse({ ok: true });
   } else if (message.action === 'STOP_BOT') {
-    await stopBot();
+    stopBot();
+    sendResponse({ ok: true });
+  } else if (message.action === 'PING') {
+    sendResponse({ ok: true, running: !!(bot && bot.running) });
+  }
+  return false;
+});
+
+// Stop if the popup (or another tab) flips the running flag off
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.botRunning && changes.botRunning.newValue === false && bot && bot.running) {
+    bot.stop('stopped from popup');
+    bot = null;
   }
 });
 
 async function startBot() {
-  console.log('🤖 Starting bot...');
-  console.log('Current URL:', window.location.href);
-  console.log('LinkedInEasyApplyBot available:', typeof LinkedInEasyApplyBot);
+  console.log('[EasyApplyBot] Start requested on', window.location.href);
 
   try {
-    // Check if class is available
     if (typeof LinkedInEasyApplyBot === 'undefined') {
-      console.error('❌ LinkedInEasyApplyBot class not found! Content script may not have loaded.');
-      alert('Extension error: Bot class not loaded. Try reloading the page and extension.');
+      alert('Extension error: bot script not loaded. Reload the extension and refresh this page.');
       return;
     }
 
-    // Load configuration from storage
+    if (bot && bot.running) {
+      console.log('[EasyApplyBot] Already running');
+      return;
+    }
+
     const config = await chrome.storage.local.get([
       'positions',
       'locations',
       'phone',
       'salary',
       'experienceYears',
-      'customAnswers'
+      'customAnswers',
+      'maxApplications',
+      'titleBlacklist',
+      'fullName',
+      'city'
     ]);
 
-    console.log('Config loaded:', {
-      positions: config.positions,
-      locations: config.locations,
-      phone: config.phone ? '✓' : '✗',
-      salary: config.salary,
-      experienceYears: config.experienceYears,
-      customAnswersCount: config.customAnswers?.length || 0
-    });
-
-    // Validate config
     if (!config.positions || !config.locations || !config.phone) {
-      console.error('❌ Config incomplete');
-      alert('Please complete configuration in the extension popup first');
+      alert('Please complete the configuration in the extension popup first');
       return;
     }
 
-    // Check if we're on LinkedIn
     if (!window.location.href.includes('linkedin.com')) {
-      console.error('❌ Not on LinkedIn');
-      alert('Please navigate to LinkedIn first (any page is fine - bot will auto-navigate to job search)');
+      alert('Please open LinkedIn first (any page is fine, the bot navigates to the job search itself)');
       return;
     }
 
-    // Set bot as running
     await chrome.storage.local.set({ botRunning: true });
 
-    // Create bot instance
-    console.log('Creating bot instance...');
     bot = new LinkedInEasyApplyBot(config);
-
-    // Start the bot
-    console.log('✅ Starting application loop...');
     await bot.start();
-
   } catch (error) {
-    console.error('❌ Error starting bot:', error);
-    console.error('Stack:', error.stack);
-    alert('Error starting bot. Check console for details: ' + error.message);
+    console.error('[EasyApplyBot] Error starting bot:', error);
+    alert('Error starting bot. Check the console for details: ' + error.message);
+    await chrome.storage.local.set({ botRunning: false });
   }
 }
 
 async function stopBot() {
   if (bot) {
-    bot.stop();
+    await bot.stop('stopped by user');
     bot = null;
-    console.log('Bot stopped by user');
-
-    // Clear running state
+  } else {
     await chrome.storage.local.set({ botRunning: false });
   }
 }
 
-// Auto-stop on page unload
 window.addEventListener('beforeunload', () => {
-  if (bot) {
-    bot.stop();
-  }
+  if (bot) bot.running = false;
 });
 
-// Check for auto-start flag (set after navigation)
+// Auto-start after the bot navigated to the filtered search page.
+// The flag is cleared before starting so a failure can never loop.
 async function checkAutoStart() {
-  const { shouldAutoStart } = await chrome.storage.local.get('shouldAutoStart');
+  const { shouldAutoStart, botRunning } = await chrome.storage.local.get(['shouldAutoStart', 'botRunning']);
+  if (!shouldAutoStart) return;
 
-  if (shouldAutoStart) {
-    console.log('🔄 Auto-starting bot after navigation...');
+  await chrome.storage.local.set({ shouldAutoStart: false });
 
-    // Clear the flag
-    await chrome.storage.local.set({ shouldAutoStart: false });
-
-    // Wait for page to fully load
-    await new Promise(resolve => setTimeout(resolve, 2000));
-
-    // Start the bot
-    await startBot();
+  if (!botRunning) {
+    console.log('[EasyApplyBot] Auto-start flag found but bot was stopped, ignoring');
+    return;
   }
+
+  console.log('[EasyApplyBot] Auto-starting after navigation…');
+  await new Promise(resolve => setTimeout(resolve, 2500));
+  await startBot();
 }
 
-// Check auto-start when content script loads
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', checkAutoStart);
 } else {
   checkAutoStart();
 }
 
-console.log('LinkedIn Easy Apply Bot content script loaded');
+console.log('[EasyApplyBot] content script loaded');

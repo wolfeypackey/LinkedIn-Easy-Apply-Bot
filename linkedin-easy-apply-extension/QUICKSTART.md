@@ -24,9 +24,11 @@
 1. Click the extension icon in your toolbar
 2. Go to the **Config** tab
 3. Fill in:
-   - Job Keywords: `Data, Analytics` (or your preferred roles)
-   - Locations: `Remote, New York` (or your preferred locations)
+   - Job Keywords: `Data Analyst, Analytics Manager` (searched as `A OR B`; a job title must contain one of them)
+   - Locations: `United States` (LinkedIn searches one location; the first one is used)
+   - Full Name and City & State (used for certification and location questions)
    - Phone: Your phone number
+   - Max applications per run: `25` (the bot stops itself after this many)
    - Salary: `100000-150000` (or your range)
    - Years of Experience: `8` (this is the default for "how many years of work experience" questions)
    - Resume: Upload your PDF resume
