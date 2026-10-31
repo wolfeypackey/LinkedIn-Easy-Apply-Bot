@@ -28,8 +28,8 @@ console.log('  - Next page button found:', !!document.querySelector('[data-testi
 // 4. Check for Easy Apply button
 console.log('\n4. Easy Apply Button Check:');
 const easyApplySelectors = [
-  'button[aria-label="Easy Apply to this job"]',
-  'button[aria-label^="Easy Apply"]',
+  '[aria-label="Easy Apply to this job"]',
+  'button[aria-label^="Easy Apply"], a[aria-label^="Easy Apply"]',
   'button.jobs-apply-button'
 ];
 easyApplySelectors.forEach(selector => {

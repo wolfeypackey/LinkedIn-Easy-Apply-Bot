@@ -20,9 +20,10 @@ const BOT_SELECTORS = {
     '.scaffold-layout__list'
   ],
   // Easy Apply button in the job detail pane
+  // LinkedIn renders this as <button> on some jobs and <a> on others
   easyApply: [
-    'button[aria-label="Easy Apply to this job"]',
-    'button[aria-label^="Easy Apply"]',
+    '[aria-label="Easy Apply to this job"]',
+    'button[aria-label^="Easy Apply"], a[aria-label^="Easy Apply"]',
     'button.jobs-apply-button'
   ],
   // Modal containers (apply form, confirmations, success)
@@ -308,22 +309,15 @@ class LinkedInEasyApplyBot {
       }
 
       this.setOverlayStatus(`Opening: ${title}`);
-      card.scrollIntoView({ block: 'center' });
-      await this.sleep(300);
-      card.click();
+      const easyApplyButton = await this.openJobDetail(card, jobID, title);
 
-      // Wait until the detail pane shows this job
-      const loaded = await this.waitFor(() => {
-        const current = new URL(window.location.href).searchParams.get('currentJobId');
-        return (!current || current === jobID) && this.findEasyApplyButton();
-      }, 5000);
-
-      // The detail pane re-renders once more right after it appears; let it settle
-      if (loaded) await this.sleep(800);
-      const easyApplyButton = loaded ? this.findEasyApplyButton() : null;
       if (!easyApplyButton) {
-        this.log(`No Easy Apply button: ${title}`);
-        this.updateStats('skipped');
+        if (this.detailPaneSaysApplied()) {
+          this.log(`Already applied (detail pane): ${title}`);
+        } else {
+          this.log(`No Easy Apply button: ${title}`);
+          this.updateStats('skipped');
+        }
         await this.saveAppliedJob(jobID);
         return;
       }
@@ -358,6 +352,65 @@ class LinkedInEasyApplyBot {
     }
   }
 
+  // Click a job card and wait until the detail pane shows that job and its
+  // Easy Apply button. Promoted jobs and slow connections can take several
+  // seconds, and the pane re-renders once after it first appears, so this
+  // waits on two signals (URL currentJobId or the tab title) and retries the
+  // click once before giving up.
+  async openJobDetail(card, jobID, title) {
+    const titleKey = title.toLowerCase().slice(0, 40);
+    const paneShowsJob = () => {
+      const current = new URL(window.location.href).searchParams.get('currentJobId');
+      if (current === jobID) return true;
+      return document.title.toLowerCase().startsWith(titleKey);
+    };
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt > 0) {
+        this.log(`Detail pane slow to load, clicking again: ${title}`);
+        card.scrollIntoView({ block: 'center' });
+        await this.sleep(500);
+      }
+      card.click();
+
+      const switched = await this.waitFor(paneShowsJob, 8000);
+      if (!switched) continue;
+
+      // The pane re-renders once right after it appears; keep polling for the
+      // button for a few seconds instead of checking once.
+      await this.sleep(600);
+      const button = await this.waitFor(() => paneShowsJob() && this.findEasyApplyButton(), 6000);
+      if (button) return button;
+
+      // No button after the pane loaded: it is either not an Easy Apply job
+      // or already applied. Both are legitimate skips, no need to retry.
+      if (this.detailPaneSaysApplied() || this.detailPaneHasExternalApply()) return null;
+    }
+    return null;
+  }
+
+  // Elements that belong to the job detail pane: anything not inside a job
+  // card in the results list.
+  detailElements(selector) {
+    const cardSelector = BOT_SELECTORS.jobCard.join(',');
+    return Array.from(document.querySelectorAll(selector))
+      .filter(el => this.isVisible(el) && !el.closest(cardSelector));
+  }
+
+  // The detail pane for an already-submitted job shows "Application submitted"
+  // or "Applied <date>" in its status section
+  detailPaneSaysApplied() {
+    return this.detailElements('p, span, h2, h3, h4, div, li')
+      .some(el => el.children.length === 0 &&
+        /^(Application submitted|Applied\s+(\d|on\b|[a-z]+ ago)|Application status)/i.test(el.textContent.trim()));
+  }
+
+  // Non-Easy-Apply jobs show a plain "Apply" control that opens the company site
+  detailPaneHasExternalApply() {
+    return this.detailElements('button, a').some(b =>
+      /^Apply$/i.test(b.textContent.trim()) && !/Easy/i.test(b.getAttribute('aria-label') || ''));
+  }
+
   isRelevantJob(jobTitle) {
     const titleLower = jobTitle.toLowerCase();
     if (this.titleBlacklist.some(word => titleLower.includes(word))) return false;
@@ -375,9 +428,12 @@ class LinkedInEasyApplyBot {
         }
       }
     }
-    // Fallback: any visible button whose own text is "Easy Apply"
-    for (const button of document.querySelectorAll('button')) {
-      if (this.isVisible(button) && !button.disabled && /^Easy Apply$/i.test(button.textContent.trim())) {
+    // Fallback: any visible button or link whose own text is "Easy Apply"
+    // and that is not part of a job card in the results list
+    for (const button of document.querySelectorAll('button, a')) {
+      if (this.isVisible(button) && !button.disabled &&
+          /^Easy Apply$/i.test(button.textContent.trim()) &&
+          !button.closest(BOT_SELECTORS.jobCard.join(','))) {
         return button;
       }
     }
