@@ -27,16 +27,17 @@ UI). See [RELEASE_NOTES_v1.2.0.md](RELEASE_NOTES_v1.2.0.md).
 
 ### Install
 
-The extension is not in the Chrome Web Store yet. You install it as an
-"unpacked" extension, which takes about two minutes:
+**Chrome Web Store (recommended):**
+https://chromewebstore.google.com/detail/easy-apply-assistant-for/ehdnoofkhkgmkghhnnbfemfcjpjfooml
 
-1. Download `linkedin-easy-apply-extension-v1.2.0.zip` from the
-   [latest release](https://github.com/wolfeypackey/LinkedIn-Easy-Apply-Bot/releases/latest)
-   and unzip it.
-2. Open Chrome and go to `chrome://extensions`.
-3. Turn on **Developer mode** (top right).
-4. Click **Load unpacked** and select the unzipped folder.
-5. Pin the "Easy Apply Assistant for LinkedIn" icon to your toolbar.
+Click **Add to Chrome**, then pin the "Easy Apply Assistant for LinkedIn"
+icon to your toolbar. Updates arrive automatically.
+
+**Manual install (unpacked):** if you would rather load it yourself, download
+`linkedin-easy-apply-extension-v1.2.0.zip` from the
+[latest release](https://github.com/wolfeypackey/LinkedIn-Easy-Apply-Bot/releases/latest),
+unzip it, open `chrome://extensions`, turn on **Developer mode**, click
+**Load unpacked** and select the unzipped folder.
 
 ### Configure
 
