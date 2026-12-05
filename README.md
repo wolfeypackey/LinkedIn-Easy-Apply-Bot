@@ -27,9 +27,8 @@ UI). See [RELEASE_NOTES_v1.2.0.md](RELEASE_NOTES_v1.2.0.md).
 
 ### Install
 
-The extension is not in the Chrome Web Store, because Google's policies block
-tools that automate third-party sites. You install it as an "unpacked"
-extension, which takes about two minutes:
+The extension is not in the Chrome Web Store yet. You install it as an
+"unpacked" extension, which takes about two minutes:
 
 1. Download `linkedin-easy-apply-extension-v1.2.0.zip` from the
    [latest release](https://github.com/wolfeypackey/LinkedIn-Easy-Apply-Bot/releases/latest)
