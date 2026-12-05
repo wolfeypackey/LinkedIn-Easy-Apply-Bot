@@ -143,26 +143,21 @@ dmypy.json
 # User files
 output.csv
 output*.csv
-out.csv
 venv8/
 quickstart.py
 states.json
 logs
 
-# System files
-.DS_Store
-
 # Configuration files with sensitive data
 config.yaml
 qa.csv
 questions.yaml
-unanswered_questions.yaml
+# System files
+.DS_Store
 
-# Personal documents
-cv.pdf
-cl.pdf
+# Personal documents and local run artifacts
 *.pdf
-
-# Extension packages (optional - keep if you want to track releases)
-# linkedin-easy-apply-extension.zip
-# linkedin-easy-apply-extension-v*.zip
+*.docx
+o
+unanswered_questions.yaml
+config.local.backup.yaml

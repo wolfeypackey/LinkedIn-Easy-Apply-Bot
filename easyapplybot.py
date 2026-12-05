@@ -21,7 +21,6 @@ from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
-from selenium.webdriver.common.action_chains import ActionChains
 from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
@@ -68,8 +67,9 @@ class EasyApplyBot:
                  blacklist=[],
                  blackListTitles=[],
                  experience_level=[],
-                 years_of_experience=8,
-                 interactive_mode=False
+                 auto_fill_rules=None,
+                 interactive_mode=True,
+                 interactive_pause_duration=45
                  ) -> None:
 
         log.info("Welcome to Easy Apply Bot")
@@ -94,8 +94,6 @@ class EasyApplyBot:
         self.uploads = uploads
         self.salary = salary
         self.rate = rate
-        self.years_of_experience = years_of_experience
-        self.interactive_mode = interactive_mode
         # self.profile_path = profile_path
         past_ids: list | None = self.get_appliedIDs(filename)
         self.appliedJobIDs: list = past_ids if past_ids != None else []
@@ -108,6 +106,9 @@ class EasyApplyBot:
         self.start_linkedin(username, password)
         self.phone_number = phone_number
         self.experience_level = experience_level
+        self.interactive_mode = interactive_mode
+        self.interactive_pause_duration = interactive_pause_duration
+        log.info(f"Interactive mode: {interactive_mode}, Pause duration: {interactive_pause_duration}s")
 
 
         self.locator = {
@@ -154,6 +155,20 @@ class EasyApplyBot:
             log.info("questions.yaml not found, will use default answering logic.")
         except yaml.YAMLError as exc:
             log.error(f"Error parsing questions.yaml: {exc}")
+
+        # Load auto-fill rules from config
+        # These will be passed from main when the bot is initialized
+        if auto_fill_rules is None:
+            self.auto_fill_rules = {
+                'radio_buttons': [],
+                'dropdowns': [],
+                'text_inputs': []
+            }
+        else:
+            self.auto_fill_rules = auto_fill_rules
+            log.info(f"Loaded auto-fill rules: {len(self.auto_fill_rules.get('radio_buttons', []))} radio button rules, "
+                    f"{len(self.auto_fill_rules.get('dropdowns', []))} dropdown rules, "
+                    f"{len(self.auto_fill_rules.get('text_inputs', []))} text input rules")
 
         # Initialize unanswered questions tracking
         self.unanswered_questions_file = Path("unanswered_questions.yaml")
@@ -487,7 +502,6 @@ class EasyApplyBot:
                 try:
                     button.click()
                     time.sleep(1)  # Wait for modal to open
-                    self.fill_out_fields()
                     result: bool = self.send_resume()
                     if result:
                         string_easy = "*Applied: Sent Resume"
@@ -524,116 +538,85 @@ class EasyApplyBot:
 
     def get_easy_apply_button_from_card(self, job_card, jobID):
         """
-        Find Easy Apply button after clicking on a job card in search results.
-        The button appears in the job details panel on the right side, not within the card itself.
+        Find Easy Apply button within a job card element (search results)
+        This is much faster than navigating to individual job pages!
         """
         if not job_card:
             log.warning(f"No job card provided for {jobID}")
             return False
 
         try:
-            # Step 1: Click the job card to load the job details panel
+            # Scroll the job card into view and click it to ensure buttons load
             try:
                 self.browser.execute_script("arguments[0].scrollIntoView({block: 'center'});", job_card)
-                time.sleep(0.3)
+                time.sleep(0.3)  # Wait for any dynamic content to load
+                # Click the job card to select it (this often triggers Easy Apply button to appear)
                 job_card.click()
-                log.debug(f"Clicked job card for job {jobID}")
-                time.sleep(1.5)  # Wait longer for the job details panel to fully load
-            except Exception as e:
-                log.error(f"Failed to click job card: {e}")
-                return False
+                time.sleep(0.5)  # Wait for button to appear after clicking
+            except:
+                pass
 
-            # Step 2: Look for Easy Apply button in the job details panel (right side of page)
-            # The button appears OUTSIDE the job card, in the job details section
-            
-            # Strategy 1: Find by ID (most specific)
-            # Try both possible IDs that LinkedIn uses
-            for button_id in ['jobs-apply-button', 'jobs-apply-button-id']:
-                try:
-                    button = self.browser.find_element(By.ID, button_id)
-                    if button.is_displayed() and button.is_enabled():
-                        log.info(f"✓ Found Easy Apply button by ID '{button_id}' for job {jobID}")
-                        return button
-                except:
-                    log.debug(f"ID '{button_id}' not found")
-                    continue
+            # Look for Easy Apply button within this specific job card
+            # Based on the HTML you provided:
+            # <button id="jobs-apply-button-id" class="jobs-apply-button artdeco-button..."
+            #         data-job-id="..." aria-label="Easy Apply to...">
 
-            # Strategy 2: Find by class name (from your HTML)
+            # Strategy 1: Find by class (most reliable)
             try:
-                buttons = self.browser.find_elements(By.CSS_SELECTOR, 'button.jobs-apply-button')
+                buttons = job_card.find_elements(By.CSS_SELECTOR, 'button.jobs-apply-button')
                 log.debug(f"Found {len(buttons)} buttons with class 'jobs-apply-button'")
-                for button in buttons:
-                    try:
-                        if button.is_displayed() and button.is_enabled():
-                            # Verify this button is for the correct job
-                            button_job_id = button.get_attribute('data-job-id')
-                            aria_label = button.get_attribute('aria-label') or ''
-                            log.debug(f"Button data-job-id: {button_job_id}, aria-label: {aria_label[:50]}...")
-                            
-                            # Match by job ID if available, otherwise just take the visible button
-                            if button_job_id == str(jobID) or not button_job_id:
-                                log.info(f"✓ Found Easy Apply button for job {jobID}")
+                if buttons:
+                    for button in buttons:
+                        try:
+                            if button.is_displayed() and button.is_enabled():
+                                aria_label = button.get_attribute('aria-label') or ''
+                                log.info(f"✓ Found Easy Apply button: {aria_label[:50]}...")
                                 return button
-                    except Exception as e:
-                        log.debug(f"Button check failed: {e}")
-                        continue
+                        except:
+                            continue
             except Exception as e:
-                log.debug(f"Strategy 2 (class) failed: {e}")
+                log.debug(f"Strategy 1 failed: {e}")
+
+            # Strategy 2: Find by ID
+            try:
+                button = job_card.find_element(By.ID, 'jobs-apply-button-id')
+                if button and button.is_displayed() and button.is_enabled():
+                    log.info(f"✓ Found Easy Apply button by ID")
+                    return button
+            except:
+                pass
 
             # Strategy 3: Find by aria-label containing "Easy Apply"
             try:
-                buttons = self.browser.find_elements(By.XPATH, '//button[contains(@aria-label, "Easy Apply")]')
-                log.debug(f"Found {len(buttons)} buttons with 'Easy Apply' in aria-label")
-                for button in buttons:
-                    try:
-                        if button.is_displayed() and button.is_enabled():
-                            button_job_id = button.get_attribute('data-job-id')
-                            if button_job_id == str(jobID) or not button_job_id:
-                                log.info(f"✓ Found Easy Apply button by aria-label for job {jobID}")
-                                return button
-                    except:
-                        continue
-            except Exception as e:
-                log.debug(f"Strategy 3 (aria-label) failed: {e}")
+                button = job_card.find_element(By.XPATH, './/button[contains(@aria-label, "Easy Apply")]')
+                if button and button.is_displayed() and button.is_enabled():
+                    log.info(f"✓ Found Easy Apply button by aria-label")
+                    return button
+            except:
+                pass
 
-            # Strategy 4: Find button with text "Easy Apply"
+            # Strategy 4: Look in the entire visible area (button might be outside the card element)
             try:
-                buttons = self.browser.find_elements(By.XPATH, '//button[contains(., "Easy Apply")]')
-                log.debug(f"Found {len(buttons)} buttons with 'Easy Apply' text")
+                buttons = self.browser.find_elements(By.CSS_SELECTOR, 'button.jobs-apply-button')
+                log.debug(f"Found {len(buttons)} Easy Apply buttons on page")
                 for button in buttons:
                     try:
-                        if button.is_displayed() and button.is_enabled():
-                            button_text = button.text.strip()
-                            if 'easy apply' in button_text.lower():
-                                log.info(f"✓ Found Easy Apply button by text for job {jobID}")
-                                return button
+                        # Check if this button's data-job-id matches our jobID
+                        button_job_id = button.get_attribute('data-job-id')
+                        if button_job_id == str(jobID) and button.is_displayed() and button.is_enabled():
+                            aria_label = button.get_attribute('aria-label') or ''
+                            log.info(f"✓ Found Easy Apply button by data-job-id: {aria_label[:50]}...")
+                            return button
                     except:
                         continue
             except Exception as e:
-                log.debug(f"Strategy 4 (text) failed: {e}")
+                log.debug(f"Strategy 4 failed: {e}")
 
-            # Strategy 5: Look for any artdeco-button with primary styling that might be Easy Apply
-            try:
-                buttons = self.browser.find_elements(By.CSS_SELECTOR, 'button.artdeco-button--primary')
-                log.debug(f"Found {len(buttons)} primary buttons")
-                for button in buttons:
-                    try:
-                        button_text = button.text.strip().lower()
-                        aria_label = (button.get_attribute('aria-label') or '').lower()
-                        if 'easy apply' in button_text or 'easy apply' in aria_label:
-                            if button.is_displayed() and button.is_enabled():
-                                log.info(f"✓ Found Easy Apply button (primary button) for job {jobID}")
-                                return button
-                    except:
-                        continue
-            except Exception as e:
-                log.debug(f"Strategy 5 (primary button) failed: {e}")
-
-            log.info(f"No Easy Apply button found for job {jobID} - job may not have Easy Apply option")
+            log.debug(f"No Easy Apply button found in card for job {jobID}")
             return False
 
         except Exception as e:
-            log.error(f"Error finding Easy Apply button for job {jobID}: {e}")
+            log.error(f"Error finding Easy Apply button: {e}")
             return False
 
     def get_job_page(self, jobID):
@@ -736,99 +719,108 @@ class EasyApplyBot:
 
         return EasyApplyButton
 
-    def close_easy_apply_modal(self):
-        """Close the Easy Apply modal if it's open"""
-        try:
-            # First, check for and handle "Discard" confirmation dialog
+    def fill_out_fields(self):
+        """
+        Main method to fill out all form fields in the application
+        This now intelligently handles all field types with auto-fill rules
+        """
+        time.sleep(0.3)  # Brief wait for form to load
+        fields = self.browser.find_elements(By.CLASS_NAME, "jobs-easy-apply-form-section__grouping")
+
+        log.info(f"Found {len(fields)} form sections to fill")
+
+        for field in fields:
             try:
-                discard_button_selectors = [
-                    (By.XPATH, '//button[@data-test-dialog-primary-btn]'),  # "Discard" button
-                    (By.XPATH, '//button[contains(text(), "Discard")]'),
-                    (By.XPATH, '//button[contains(@aria-label, "Discard")]'),
-                ]
+                question = field.text.strip()
 
-                for selector in discard_button_selectors:
-                    try:
-                        discard_btn = self.browser.find_element(selector[0], selector[1])
-                        if discard_btn.is_displayed():
-                            discard_btn.click()
-                            log.debug("Clicked Discard button on confirmation dialog")
-                            time.sleep(0.5)
-                            break
-                    except:
-                        continue
-            except:
-                pass
-
-            # Then try to close the main Easy Apply modal
-            close_button_selectors = [
-                (By.CSS_SELECTOR, 'button[aria-label="Dismiss"]'),
-                (By.CSS_SELECTOR, 'button[data-test-modal-close-btn]'),
-                (By.XPATH, '//button[contains(@aria-label, "Dismiss")]'),
-                (By.XPATH, '//button[contains(@class, "artdeco-modal__dismiss")]'),
-                (By.CSS_SELECTOR, 'button.artdeco-modal__dismiss'),
-            ]
-
-            for selector in close_button_selectors:
-                try:
-                    close_button = self.browser.find_element(selector[0], selector[1])
-                    if close_button.is_displayed():
-                        close_button.click()
-                        log.debug("Closed Easy Apply modal")
-                        time.sleep(0.5)
-
-                        # After clicking X, check again for discard dialog
-                        try:
-                            discard_btn = self.browser.find_element(By.XPATH, '//button[@data-test-dialog-primary-btn]')
-                            if discard_btn.is_displayed():
-                                discard_btn.click()
-                                log.debug("Clicked Discard after closing modal")
-                                time.sleep(0.5)
-                        except:
-                            pass
-
-                        return True
-                except:
+                # Skip empty sections
+                if not question:
                     continue
 
-            # If no close button found, try pressing ESC key
-            try:
-                ActionChains(self.browser).send_keys(Keys.ESCAPE).perform()
-                log.debug("Closed modal with ESC key")
-                time.sleep(0.5)
+                # Special case: Phone number (always use config phone number)
+                if "Mobile phone number" in question or "phone number" in question.lower():
+                    field_input = field.find_element(By.TAG_NAME, "input")
+                    field_input.clear()
+                    field_input.send_keys(self.phone_number)
+                    log.info(f"Filled phone number: {self.phone_number}")
+                    continue
 
-                # Check for discard dialog after ESC
-                try:
-                    discard_btn = self.browser.find_element(By.XPATH, '//button[@data-test-dialog-primary-btn]')
-                    if discard_btn.is_displayed():
-                        discard_btn.click()
-                        log.debug("Clicked Discard after ESC")
-                        time.sleep(0.5)
-                except:
-                    pass
+                # First, try to find answer from questions.yaml
+                answer = self.ans_question(question)
 
-                return True
-            except:
-                pass
+                if answer:
+                    # We have a pre-configured answer, use it
+                    log.info(f"Using pre-configured answer for: '{question}' -> '{answer}'")
+                    self.fill_field_with_answer(field, question, answer)
+                else:
+                    # No pre-configured answer, use intelligent auto-fill rules
+                    log.info(f"No pre-configured answer found, attempting auto-fill for: '{question}'")
+                    success = self.intelligent_auto_fill_field(field, question)
 
-            log.debug("No modal to close or already closed")
-            return False
+                    if not success:
+                        log.warning(f"Could not auto-fill field: '{question}'")
+
+            except Exception as e:
+                log.error(f"Error processing field: {e}")
+                continue
+
+        log.info("Finished filling out all form fields")
+        return
+
+    def fill_field_with_answer(self, section, question, answer):
+        """
+        Fill a specific field with a pre-configured answer from questions.yaml
+        """
+        try:
+            # Type 1: Dropdowns
+            dropdown_trigger = section.find_elements(By.CSS_SELECTOR, "button[aria-haspopup='listbox']")
+            if dropdown_trigger:
+                log.info(f"Filling dropdown '{question}' with '{answer}'")
+                dropdown_trigger[0].click()
+                time.sleep(0.3)
+
+                option_xpath = f"//li[contains(@class, 'artdeco-dropdown__item')][contains(normalize-space(), '{answer}')]"
+                option = self.wait.until(EC.element_to_be_clickable((By.XPATH, option_xpath)))
+                option.click()
+                return
+
+            # Type 2: Radio Buttons
+            radio_buttons = section.find_elements(By.CSS_SELECTOR, "input[type='radio']")
+            if radio_buttons:
+                log.info(f"Filling radio button '{question}' with '{answer}'")
+                for radio in radio_buttons:
+                    label = radio.find_element(By.XPATH, "./following-sibling::label")
+                    if answer.lower() in label.text.lower():
+                        radio.click()
+                        break
+                return
+
+            # Type 3: Text Inputs
+            text_inputs = section.find_elements(By.CSS_SELECTOR, "input[type='text']")
+            if text_inputs:
+                log.info(f"Filling text input '{question}' with '{answer}'")
+                text_inputs[0].clear()
+                text_inputs[0].send_keys(answer)
+                return
+
+            # Type 4: Number Inputs
+            number_inputs = section.find_elements(By.CSS_SELECTOR, "input[type='number']")
+            if number_inputs:
+                log.info(f"Filling number input '{question}' with '{answer}'")
+                number_inputs[0].clear()
+                number_inputs[0].send_keys(str(answer))
+                return
+
+            # Type 5: Text Areas
+            text_areas = section.find_elements(By.TAG_NAME, 'textarea')
+            if text_areas:
+                log.info(f"Filling textarea '{question}' with '{answer}'")
+                text_areas[0].clear()
+                text_areas[0].send_keys(answer)
+                return
 
         except Exception as e:
-            log.debug(f"Error closing modal: {e}")
-            return False
-
-    def fill_out_fields(self):
-        fields = self.browser.find_elements(By.CLASS_NAME, "jobs-easy-apply-form-section__grouping")
-        for field in fields:
-
-            if "Mobile phone number" in field.text:
-                field_input = field.find_element(By.TAG_NAME, "input")
-                field_input.clear()
-                field_input.send_keys(self.phone_number)
-
-
-        return
+            log.error(f"Error filling field '{question}' with answer '{answer}': {e}")
 
 
     def get_elements(self, type) -> list:
@@ -863,62 +855,30 @@ class EasyApplyBot:
 
             submitted = False
             loop = 0
-            while loop < 2:
-                time.sleep(0.3)  # Brief wait for form elements
+            while loop < 5:  # Increased from 2 to 5 to handle more complex applications
+                loop += 1
+                time.sleep(0.5)  # Brief wait for form elements to load
+
+                # Fill out any form fields on this page
+                self.fill_out_fields()
+
                 # Upload resume
                 if is_present(upload_resume_locator):
-                    log.info("Resume upload section detected")
-                    resume_path = self.uploads.get("Resume")
-
-                    if not resume_path:
-                        log.error("Resume path not configured in config.yaml")
-                    elif not os.path.exists(resume_path):
-                        log.error(f"Resume file not found at: {resume_path}")
-                    else:
-                        log.info(f"Attempting to upload resume from: {resume_path}")
-
-                        # Try multiple strategies to find upload element
-                        resume_uploaded = False
-                        upload_strategies = [
-                            (By.XPATH, "//*[contains(@id, 'jobs-document-upload-file-input-upload-resume')]"),
-                            (By.XPATH, "//input[@type='file' and contains(@id, 'resume')]"),
-                            (By.XPATH, "//input[@type='file'][contains(@name, 'resume')]"),
-                            (By.CSS_SELECTOR, "input[type='file'][id*='resume']"),
-                        ]
-
-                        for strategy in upload_strategies:
-                            try:
-                                resume_locator = self.browser.find_element(strategy[0], strategy[1])
-                                log.debug(f"Found resume upload element using: {strategy}")
-                                resume_locator.send_keys(resume_path)
-                                log.info("✓ Resume uploaded successfully")
-                                resume_uploaded = True
-                                break
-                            except Exception as e:
-                                log.debug(f"Strategy {strategy} failed: {e}")
-                                continue
-
-                        if not resume_uploaded:
-                            log.error(f"Failed to upload resume - could not find upload element")
-                            log.error("LinkedIn may use a cached document from your profile instead")
-
+                    #upload_locator = self.browser.find_element(By.NAME, "file")
+                    try:
+                        resume_locator = self.browser.find_element(By.XPATH, "//*[contains(@id, 'jobs-document-upload-file-input-upload-resume')]")
+                        resume = self.uploads["Resume"]
+                        resume_locator.send_keys(resume)
+                    except Exception as e:
+                        log.error(e)
+                        log.error("Resume upload failed")
+                        log.debug("Resume: " + resume)
+                        log.debug("Resume Locator: " + str(resume_locator))
                 # Upload cover letter if possible
                 if is_present(upload_cv_locator):
-                    log.info("Cover letter upload section detected")
-                    cv_path = self.uploads.get("Cover Letter")
-
-                    if not cv_path:
-                        log.warning("Cover letter path not configured in config.yaml")
-                    elif not os.path.exists(cv_path):
-                        log.error(f"Cover letter file not found at: {cv_path}")
-                    else:
-                        log.info(f"Attempting to upload cover letter from: {cv_path}")
-                        try:
-                            cv_locator = self.browser.find_element(By.XPATH, "//*[contains(@id, 'jobs-document-upload-file-input-upload-cover-letter')]")
-                            cv_locator.send_keys(cv_path)
-                            log.info("✓ Cover letter uploaded successfully")
-                        except Exception as e:
-                            log.error(f"Failed to upload cover letter: {e}")
+                    cv = self.uploads["Cover Letter"]
+                    cv_locator = self.browser.find_element(By.XPATH, "//*[contains(@id, 'jobs-document-upload-file-input-upload-cover-letter')]")
+                    cv_locator.send_keys(cv)
 
                     #time.sleep(random.uniform(4.5, 6.5))
                 elif len(self.get_elements("follow")) > 0:
@@ -927,6 +887,7 @@ class EasyApplyBot:
                         button = self.wait.until(EC.element_to_be_clickable(element))
                         button.click()
 
+                # PRIORITY 1: Try to submit if button is available
                 if len(self.get_elements("submit")) > 0:
                     elements = self.get_elements("submit")
                     for element in elements:
@@ -936,6 +897,22 @@ class EasyApplyBot:
                         submitted = True
                         break
 
+                # PRIORITY 2: Try to proceed to next/review step
+                elif len(self.get_elements("next")) > 0:
+                    elements = self.get_elements("next")
+                    for element in elements:
+                        button = self.wait.until(EC.element_to_be_clickable(element))
+                        button.click()
+                        log.info("Clicked 'Next' to continue application")
+
+                elif len(self.get_elements("review")) > 0:
+                    elements = self.get_elements("review")
+                    for element in elements:
+                        button = self.wait.until(EC.element_to_be_clickable(element))
+                        button.click()
+                        log.info("Clicked 'Review' to continue application")
+
+                # PRIORITY 3: Handle errors (only if we can't proceed normally)
                 elif len(self.get_elements("error")) > 0:
                     elements = self.get_elements("error")
                     if "application was sent" in self.browser.page_source:
@@ -945,63 +922,83 @@ class EasyApplyBot:
                     elif len(elements) > 0:
                         retry_count = 0
                         while len(elements) > 0 and retry_count < 3:
-                            log.info("Please answer the questions, waiting 2 seconds...")
-                            time.sleep(2)  # Reduced from 5s to 2s
+                            log.info(f"Found {len(elements)} errors, attempting to fill missing fields (attempt {retry_count + 1}/3)...")
+
+                            # If interactive mode is enabled, pause to let user manually fill fields
+                            if self.interactive_mode and retry_count == 0:
+                                log.info(f"⏸️  INTERACTIVE MODE: Pausing for {self.interactive_pause_duration} seconds...")
+                                log.info(f"⏸️  Please manually fill in any missing required fields in the browser window!")
+                                log.info(f"⏸️  The bot will continue automatically after {self.interactive_pause_duration} seconds...")
+                                time.sleep(self.interactive_pause_duration)
+                                log.info("▶️  Resuming bot operation...")
+
+                            # Fill any missing fields with fallback values
+                            self.fill_missing_fields_with_fallbacks()
+
+                            time.sleep(1)  # Wait for fields to be filled
+
+                            # Try to proceed to next step
+                            try:
+                                if is_present(next_locator):
+                                    next_button = self.browser.find_element(next_locator[0], next_locator[1])
+                                    next_button.click()
+                                    log.info("Clicked 'Next' after filling fields")
+                                    time.sleep(1)
+                                elif is_present(review_locator):
+                                    review_button = self.browser.find_element(review_locator[0], review_locator[1])
+                                    review_button.click()
+                                    log.info("Clicked 'Review' after filling fields")
+                                    time.sleep(1)
+                                elif is_present(submit_locator):
+                                    submit_button = self.browser.find_element(submit_locator[0], submit_locator[1])
+                                    submit_button.click()
+                                    log.info("Clicked 'Submit' after filling fields")
+                                    submitted = True
+                                    break
+                            except Exception as e:
+                                log.error(f"Error clicking button after filling fields: {e}")
+
+                            # Check if errors are gone
                             elements = self.get_elements("error")
                             retry_count += 1
-
-                            for element in elements:
-                                should_continue = self.process_questions()
-                                # If user chose to discard, break out of retry loop
-                                if should_continue == False:
-                                    log.info("Discarding application as requested by user")
-                                    submitted = False
-                                    break
 
                             if "application was sent" in self.browser.page_source:
                                 log.info("Application Submitted")
                                 submitted = True
                                 break
                             elif is_present(self.locator["easy_apply_button"]):
-                                log.info("Skipping application")
+                                log.info("Skipping application - errors persist after retries")
                                 submitted = False
                                 break
+
+                        if not submitted and retry_count >= 3:
+                            log.info("Failed to submit after 3 attempts, moving on")
+                            break
                         continue
-                        #add explicit wait
-                    
+
                     else:
                         log.info("Application not submitted")
                         time.sleep(2)
                         break
-                    # self.process_questions()
 
-                elif len(self.get_elements("next")) > 0:
-                    elements = self.get_elements("next")
-                    for element in elements:
-                        button = self.wait.until(EC.element_to_be_clickable(element))
-                        button.click()
-
-                elif len(self.get_elements("review")) > 0:
-                    elements = self.get_elements("review")
-                    for element in elements:
-                        button = self.wait.until(EC.element_to_be_clickable(element))
-                        button.click()
-
+                # PRIORITY 4: Follow company if that's all that's left
                 elif len(self.get_elements("follow")) > 0:
                     elements = self.get_elements("follow")
                     for element in elements:
                         button = self.wait.until(EC.element_to_be_clickable(element))
                         button.click()
+                        log.info("Clicked 'Follow company'")
+
+                # If no buttons found, we're likely done or stuck
+                else:
+                    log.info("No action buttons found, exiting loop")
+                    break
 
         except Exception as e:
             log.error(e)
             log.error("cannot apply to this job")
             pass
             #raise (e)
-        
-        finally:
-            # Always try to close the modal after attempting to apply
-            self.close_easy_apply_modal()
 
         return submitted
 
@@ -1024,97 +1021,318 @@ class EasyApplyBot:
         except Exception as e:
             log.error(f"Error saving unanswered question: {e}")
 
-    def ask_user_for_answer(self, question):
+    def find_auto_fill_rule(self, question, field_type):
         """
-        Interactive mode: Ask user to manually provide an answer for unknown question.
-        Returns the user's answer or None if they want to skip.
+        Find matching auto-fill rule for a question based on keywords
+        Returns the rule's answer/select value if found, None otherwise
         """
-        print("\n" + "="*80)
-        print("⚠️  MANUAL INPUT REQUIRED")
-        print("="*80)
-        print(f"\nQUESTION: {question}\n")
-        print("Options:")
-        print("  1. Enter your answer (press Enter to submit)")
-        print("  2. Type 'skip' to skip this question")
-        print("  3. Type 'discard' to discard this entire application")
-        print("-"*80)
+        question_lower = question.lower()
+        rules = self.auto_fill_rules.get(field_type, [])
 
-        user_input = input("Your answer: ").strip()
+        for rule in rules:
+            if 'keywords' not in rule:
+                continue
 
-        if user_input.lower() == 'skip':
-            log.info(f"User chose to skip question: '{question}'")
-            return None
-        elif user_input.lower() == 'discard':
-            log.info(f"User chose to discard application due to question: '{question}'")
-            return 'DISCARD_APPLICATION'
-        elif user_input:
-            log.info(f"User provided answer: '{user_input}' for question: '{question}'")
+            # Check if any keyword matches the question
+            if any(keyword.lower() in question_lower for keyword in rule['keywords']):
+                # Return the appropriate field based on type
+                if field_type == 'text_inputs':
+                    answer = rule.get('answer')
+                    log.info(f"[Auto-fill rule match] Found text input rule for '{question}': '{answer}'")
+                    return answer
+                else:  # radio_buttons or dropdowns
+                    select = rule.get('select')
+                    log.info(f"[Auto-fill rule match] Found {field_type} rule for '{question}': '{select}'")
+                    return select
 
-            # Ask if user wants to save this answer for future use
-            save_prompt = input("\nSave this answer for future applications? (y/n): ").strip().lower()
-            if save_prompt == 'y':
-                # Extract keywords from question
-                keywords_input = input("Enter keywords to match this question (comma-separated, or press Enter to auto-generate): ").strip()
+        return None
 
-                if keywords_input:
-                    keywords = [k.strip() for k in keywords_input.split(',')]
-                else:
-                    # Auto-generate keywords from question
-                    keywords = [question.lower().split()[:3]]  # First 3 words
-                    keywords = [' '.join(keywords[0])]
-
-                # Append to questions.yaml
-                try:
-                    with open("questions.yaml", 'a', encoding='utf-8') as f:
-                        f.write(f"\n# Auto-added from interactive mode\n")
-                        f.write(f"- keywords: {keywords}\n")
-                        f.write(f"  answer: \"{user_input}\"\n")
-                    log.info(f"Saved answer to questions.yaml with keywords: {keywords}")
-                    print(f"✓ Answer saved to questions.yaml!")
-                except Exception as e:
-                    log.error(f"Error saving to questions.yaml: {e}")
-                    print(f"✗ Failed to save: {e}")
-
-            return user_input
-        else:
-            log.info(f"User provided empty answer, skipping question: '{question}'")
-            return None
-
-    def is_field_required(self, section):
+    def intelligent_auto_fill_field(self, section, question):
         """
-        Detect if a form field is required or optional.
-        Returns: True if required, False if optional
+        Intelligently auto-fill a single form field using rules from config
+        Returns True if successfully filled, False otherwise
         """
         try:
-            # Strategy 1: Check for asterisk (*) or "required" text in the section
-            section_html = section.get_attribute('innerHTML')
-            if '*' in section.text or 'required' in section.text.lower():
-                return True
+            question_lower = question.lower()
 
-            # Strategy 2: Check for aria-required attribute
-            inputs = section.find_elements(By.CSS_SELECTOR, 'input, textarea, select')
-            for input_elem in inputs:
-                aria_required = input_elem.get_attribute('aria-required')
-                if aria_required == 'true':
+            # Type 1: Dropdowns
+            dropdown_trigger = section.find_elements(By.CSS_SELECTOR, "button[aria-haspopup='listbox']")
+            if dropdown_trigger:
+                # Check if already selected
+                selected_text = dropdown_trigger[0].text.strip()
+                if selected_text and selected_text != "Select an option" and len(selected_text) > 0:
+                    log.debug(f"Dropdown already has selection: '{selected_text}'")
+                    return True  # Already filled
+
+                # Find rule-based answer
+                rule_answer = self.find_auto_fill_rule(question, 'dropdowns')
+
+                if rule_answer:
+                    log.info(f"[Auto-fill] Filling dropdown for: '{question}' with rule: '{rule_answer}'")
+                    dropdown_trigger[0].click()
+                    time.sleep(0.3)
+
+                    # Find all dropdown options
+                    options = self.browser.find_elements(By.CSS_SELECTOR, "li[role='option']")
+                    if options and len(options) > 0:
+                        # Try to find option that matches the rule answer (fuzzy match)
+                        best_match = None
+                        best_similarity = 0
+
+                        for opt in options:
+                            opt_text = opt.text.strip().lower()
+                            if not opt_text or "select" in opt_text:
+                                continue
+
+                            # Check for exact substring match first
+                            if rule_answer.lower() in opt_text or opt_text in rule_answer.lower():
+                                best_match = opt
+                                break
+
+                            # Otherwise use fuzzy matching
+                            similarity = SequenceMatcher(None, rule_answer.lower(), opt_text).ratio()
+                            if similarity > best_similarity and similarity > 0.5:
+                                best_similarity = similarity
+                                best_match = opt
+
+                        if best_match:
+                            best_match.click()
+                            log.info(f"[Auto-fill SUCCESS] Selected dropdown option: '{best_match.text}'")
+                            return True
+                        else:
+                            log.warning(f"[Auto-fill FAILED] Could not find matching option for rule: '{rule_answer}'")
+                            # Click away to close dropdown
+                            try:
+                                dropdown_trigger[0].click()
+                            except:
+                                pass
+                            return False
+                else:
+                    log.warning(f"[Auto-fill] No rule found for dropdown: '{question}'")
+                    self.save_unanswered_question(question)
+                    return False
+
+            # Type 2: Radio Buttons
+            radio_buttons = section.find_elements(By.CSS_SELECTOR, "input[type='radio']")
+            if radio_buttons:
+                # Check if any radio is already selected
+                if any(radio.is_selected() for radio in radio_buttons):
+                    log.debug("Radio button already selected")
                     return True
 
-                # Check for 'required' attribute
-                if input_elem.get_attribute('required'):
+                # Find rule-based answer
+                rule_answer = self.find_auto_fill_rule(question, 'radio_buttons')
+
+                if rule_answer:
+                    log.info(f"[Auto-fill] Filling radio button for: '{question}' with rule: '{rule_answer}'")
+
+                    # Find the radio button that matches the rule answer
+                    for radio in radio_buttons:
+                        try:
+                            # Get the label text for this radio button
+                            label = radio.find_element(By.XPATH, "./following-sibling::label")
+                            label_text = label.text.strip().lower()
+
+                            # Check for match (fuzzy)
+                            if (rule_answer.lower() in label_text or
+                                label_text in rule_answer.lower() or
+                                SequenceMatcher(None, rule_answer.lower(), label_text).ratio() > 0.6):
+
+                                self.browser.execute_script("arguments[0].click();", radio)
+                                log.info(f"[Auto-fill SUCCESS] Selected radio button: '{label.text}'")
+                                return True
+                        except Exception as e:
+                            log.debug(f"Error checking radio button label: {e}")
+                            continue
+
+                    log.warning(f"[Auto-fill FAILED] Could not find matching radio button for rule: '{rule_answer}'")
+                    self.save_unanswered_question(question)
+                    return False
+                else:
+                    log.warning(f"[Auto-fill] No rule found for radio button: '{question}'")
+                    self.save_unanswered_question(question)
+                    return False
+
+            # Type 3: Text Inputs
+            text_inputs = section.find_elements(By.CSS_SELECTOR, "input[type='text']")
+            if text_inputs:
+                if text_inputs[0].get_attribute('value').strip():
+                    log.debug("Text input already has value")
                     return True
 
-            # Strategy 3: Check for label with required indicator
-            labels = section.find_elements(By.TAG_NAME, 'label')
-            for label in labels:
-                if '*' in label.text or 'required' in label.text.lower():
+                # Find rule-based answer
+                rule_answer = self.find_auto_fill_rule(question, 'text_inputs')
+
+                if rule_answer:
+                    log.info(f"[Auto-fill] Filling text input for: '{question}' with rule: '{rule_answer}'")
+                    text_inputs[0].clear()
+                    text_inputs[0].send_keys(rule_answer)
+                    log.info(f"[Auto-fill SUCCESS] Filled text input with: '{rule_answer}'")
+                    return True
+                else:
+                    # Fallback to default "8" if no rule found
+                    log.warning(f"[Auto-fill] No rule found for text input: '{question}', using fallback '8'")
+                    text_inputs[0].clear()
+                    text_inputs[0].send_keys("8")
+                    self.save_unanswered_question(question)
                     return True
 
-            # If none of the above, assume it's optional
+            # Type 4: Number Inputs
+            number_inputs = section.find_elements(By.CSS_SELECTOR, "input[type='number']")
+            if number_inputs:
+                if number_inputs[0].get_attribute('value').strip():
+                    log.debug("Number input already has value")
+                    return True
+
+                # Find rule-based answer
+                rule_answer = self.find_auto_fill_rule(question, 'text_inputs')
+
+                if rule_answer:
+                    log.info(f"[Auto-fill] Filling number input for: '{question}' with rule: '{rule_answer}'")
+                    number_inputs[0].clear()
+                    number_inputs[0].send_keys(str(rule_answer))
+                    log.info(f"[Auto-fill SUCCESS] Filled number input with: '{rule_answer}'")
+                    return True
+                else:
+                    # Fallback to default "8"
+                    log.warning(f"[Auto-fill] No rule found for number input: '{question}', using fallback '8'")
+                    number_inputs[0].clear()
+                    number_inputs[0].send_keys("8")
+                    self.save_unanswered_question(question)
+                    return True
+
+            # Type 5: Text Areas
+            text_areas = section.find_elements(By.TAG_NAME, 'textarea')
+            if text_areas:
+                if text_areas[0].get_attribute('value').strip():
+                    log.debug("Textarea already has value")
+                    return True
+
+                # Find rule-based answer
+                rule_answer = self.find_auto_fill_rule(question, 'text_inputs')
+
+                if rule_answer:
+                    log.info(f"[Auto-fill] Filling textarea for: '{question}' with rule: '{rule_answer}'")
+                    text_areas[0].clear()
+                    text_areas[0].send_keys(rule_answer)
+                    log.info(f"[Auto-fill SUCCESS] Filled textarea with: '{rule_answer}'")
+                    return True
+                else:
+                    # Fallback to default "8"
+                    log.warning(f"[Auto-fill] No rule found for textarea: '{question}', using fallback '8'")
+                    text_areas[0].clear()
+                    text_areas[0].send_keys("8")
+                    self.save_unanswered_question(question)
+                    return True
+
             return False
 
         except Exception as e:
-            log.debug(f"Error checking if field is required: {e}")
-            # If we can't determine, assume it's required to be safe
-            return True
+            log.error(f"[Auto-fill ERROR] Error auto-filling field for '{question}': {e}")
+            return False
+
+    def fill_missing_fields_with_fallbacks(self):
+        """Fill any missing required fields with fallback values to attempt submission"""
+        time.sleep(0.3)
+        form_sections = self.get_elements("fields")
+
+        for section in form_sections:
+            try:
+                question = section.text
+
+                # Type 1: Dropdowns - Select first or random option
+                dropdown_trigger = section.find_elements(By.CSS_SELECTOR, "button[aria-haspopup='listbox']")
+                if dropdown_trigger:
+                    try:
+                        # Check if already selected
+                        selected_text = dropdown_trigger[0].text.strip()
+                        if selected_text and selected_text != "Select an option" and len(selected_text) > 0:
+                            continue  # Already has a selection
+
+                        log.info(f"Filling dropdown with random selection for: '{question}'")
+                        dropdown_trigger[0].click()
+                        time.sleep(0.3)
+
+                        # Find all dropdown options
+                        options = self.browser.find_elements(By.CSS_SELECTOR, "li[role='option']")
+                        if options and len(options) > 0:
+                            # Select random option (skip first if it's "Select an option")
+                            valid_options = [opt for opt in options if opt.text.strip() and "select" not in opt.text.lower()]
+                            if valid_options:
+                                random_option = random.choice(valid_options)
+                                random_option.click()
+                                log.info(f"Selected random option: '{random_option.text}'")
+                        continue
+                    except Exception as e:
+                        log.error(f"Error selecting dropdown: {e}")
+                        continue
+
+                # Type 2: Radio Buttons - Select first or random option
+                radio_buttons = section.find_elements(By.CSS_SELECTOR, "input[type='radio']")
+                if radio_buttons:
+                    try:
+                        # Check if any radio is already selected
+                        if any(radio.is_selected() for radio in radio_buttons):
+                            continue
+
+                        log.info(f"Selecting random radio button for: '{question}'")
+                        # Select first or random radio button
+                        random_radio = random.choice(radio_buttons)
+                        self.browser.execute_script("arguments[0].click();", random_radio)
+                        log.info(f"Selected radio button")
+                        continue
+                    except Exception as e:
+                        log.error(f"Error selecting radio button: {e}")
+                        continue
+
+                # Type 3: Text Inputs - Use "8" as fallback
+                text_inputs = section.find_elements(By.CSS_SELECTOR, "input[type='text']")
+                if text_inputs:
+                    try:
+                        if text_inputs[0].get_attribute('value').strip():
+                            continue  # Already has value
+
+                        log.info(f"Filling text input with '8' for: '{question}'")
+                        text_inputs[0].clear()
+                        text_inputs[0].send_keys("8")
+                        continue
+                    except Exception as e:
+                        log.error(f"Error filling text input: {e}")
+                        continue
+
+                # Type 4: Number Inputs - Use "8" as fallback
+                number_inputs = section.find_elements(By.CSS_SELECTOR, "input[type='number']")
+                if number_inputs:
+                    try:
+                        if number_inputs[0].get_attribute('value').strip():
+                            continue  # Already has value
+
+                        log.info(f"Filling number input with '8' for: '{question}'")
+                        number_inputs[0].clear()
+                        number_inputs[0].send_keys("8")
+                        continue
+                    except Exception as e:
+                        log.error(f"Error filling number input: {e}")
+                        continue
+
+                # Type 5: Text Areas - Use "8" as fallback
+                text_areas = section.find_elements(By.TAG_NAME, 'textarea')
+                if text_areas:
+                    try:
+                        if text_areas[0].get_attribute('value').strip():
+                            continue  # Already has value
+
+                        log.info(f"Filling textarea with '8' for: '{question}'")
+                        text_areas[0].clear()
+                        text_areas[0].send_keys("8")
+                        continue
+                    except Exception as e:
+                        log.error(f"Error filling textarea: {e}")
+                        continue
+
+            except Exception as e:
+                log.error(f"Error processing section for fallback filling: {e}")
+                continue
 
     def process_questions(self):
         time.sleep(0.3)  # Brief wait for form sections to load
@@ -1123,37 +1341,31 @@ class EasyApplyBot:
             question = section.text
             answer = self.ans_question(question)
 
-            # Check if user chose to discard application
-            if answer == 'DISCARD_APPLICATION':
-                log.warning(f"User chose to discard application. Stopping question processing.")
-                return False  # Signal that application should be discarded
-
-            if not answer:
-                # Check if field is required
-                is_required = self.is_field_required(section)
-                if is_required:
-                    log.warning(f"No answer found for REQUIRED question: '{question}'. Skipping - question logged for review.")
-                else:
-                    log.info(f"No answer found for optional question: '{question}'. Skipping as it's not required.")
-                continue  # Don't block, just skip this question
-
-            log.info(f"Answering question '{question}' with '{answer}'")
-
             try:
-                # Type 1: Dropdowns
+                # Type 1: Dropdowns - Skip if no answer (can't use fallback for dropdowns)
                 dropdown_trigger = section.find_elements(By.CSS_SELECTOR, "button[aria-haspopup='listbox']")
                 if dropdown_trigger:
+                    if not answer:
+                        log.warning(f"No answer found for dropdown question: '{question}'. Skipping - question logged for review.")
+                        continue
+
+                    log.info(f"Answering question '{question}' with '{answer}'")
                     dropdown_trigger[0].click()
                     time.sleep(0.3)  # Brief wait for dropdown to open
-                    
+
                     option_xpath = f"//li[contains(@class, 'artdeco-dropdown__item')][contains(normalize-space(), '{answer}')]"
                     option = self.wait.until(EC.element_to_be_clickable((By.XPATH, option_xpath)))
                     option.click()
                     continue
 
-                # Type 2: Radio Buttons
+                # Type 2: Radio Buttons - Skip if no answer (can't use fallback for radio buttons)
                 radio_buttons = section.find_elements(By.CSS_SELECTOR, "input[type='radio']")
                 if radio_buttons:
+                    if not answer:
+                        log.warning(f"No answer found for radio button question: '{question}'. Skipping - question logged for review.")
+                        continue
+
+                    log.info(f"Answering question '{question}' with '{answer}'")
                     for radio in radio_buttons:
                         label = radio.find_element(By.XPATH, "./following-sibling::label")
                         if answer.lower() in label.text.lower():
@@ -1161,16 +1373,28 @@ class EasyApplyBot:
                             break
                     continue
 
-                # Type 3: Text Inputs
+                # Type 3: Text Inputs - Use "8" as fallback if no answer found
                 text_inputs = section.find_elements(By.CSS_SELECTOR, "input[type='text']")
                 if text_inputs:
+                    if not answer:
+                        answer = "8"
+                        log.warning(f"No answer found for text input question: '{question}'. Using fallback value: '8'")
+                    else:
+                        log.info(f"Answering question '{question}' with '{answer}'")
+
                     text_inputs[0].clear()
                     text_inputs[0].send_keys(answer)
                     continue
-                
-                # Type 4: Text Areas
+
+                # Type 4: Text Areas - Use "8" as fallback if no answer found
                 text_areas = section.find_elements(By.TAG_NAME, 'textarea')
                 if text_areas:
+                    if not answer:
+                        answer = "8"
+                        log.warning(f"No answer found for textarea question: '{question}'. Using fallback value: '8'")
+                    else:
+                        log.info(f"Answering question '{question}' with '{answer}'")
+
                     text_areas[0].clear()
                     text_areas[0].send_keys(answer)
                     continue
@@ -1212,100 +1436,11 @@ class EasyApplyBot:
 
         # Strategy 3: Question type detection with smart defaults
 
-        # Years of experience questions (check this first before general yes/no)
-        experience_patterns = ["how many years", "years of experience", "years' experience", "years experience"]
-        if any(pattern in question_lower for pattern in experience_patterns):
-            log.info(f"[Smart default] Detected experience question: '{question}'. Answering: '{self.years_of_experience}'")
-            return str(self.years_of_experience)
-
-        # Salary/compensation questions
-        if any(word in question_lower for word in ["salary", "compensation", "pay expectation", "expected pay"]):
-            log.info(f"[Smart default] Detected salary question: '{question}'. Using config salary: '{self.salary}'")
-            return self.salary
-
-        # Location questions
-        if any(phrase in question_lower for phrase in ["location", "where are you located", "based in", "city", "state"]):
-            if self.locations and len(self.locations) > 0:
-                location = self.locations[0]
-                log.info(f"[Smart default] Detected location question: '{question}'. Answering: '{location}'")
-                return location
-
-        # Availability/start date questions
-        if any(phrase in question_lower for phrase in ["when can you start", "availability", "earliest start date", "notice period", "start date"]):
-            log.info(f"[Smart default] Detected availability question: '{question}'. Answering with standard response")
-            return "I am available to start two weeks after receiving an offer"
-
-        # Notice period
-        if "notice period" in question_lower or "how much notice" in question_lower:
-            log.info(f"[Smart default] Detected notice period question: '{question}'. Answering: '2 weeks'")
-            return "2 weeks"
-
-        # Clearance questions
-        if any(phrase in question_lower for phrase in ["security clearance", "clearance level", "government clearance"]):
-            log.info(f"[Smart default] Detected clearance question: '{question}'. Answering: 'No'")
-            return "No"
-
-        # Drug test / background check
-        if any(phrase in question_lower for phrase in ["drug test", "background check", "criminal background"]):
-            log.info(f"[Smart default] Detected screening question: '{question}'. Answering: 'Yes'")
-            return "Yes"
-
-        # Commute questions
-        if "commute" in question_lower:
-            log.info(f"[Smart default] Detected commute question: '{question}'. Answering: 'Yes'")
-            return "Yes"
-
-        # References questions
-        if "reference" in question_lower and ("provide" in question_lower or "have" in question_lower):
-            log.info(f"[Smart default] Detected reference question: '{question}'. Answering: 'Yes'")
-            return "Yes"
-
-        # Management/team size questions
-        if any(phrase in question_lower for phrase in ["team size", "how many people", "manage", "direct reports"]):
-            log.info(f"[Smart default] Detected team/management question: '{question}'. Answering: '5'")
-            return "5"
-
-        # LinkedIn profile
-        if "linkedin" in question_lower and ("profile" in question_lower or "url" in question_lower):
-            log.info(f"[Smart default] Detected LinkedIn profile question: '{question}'. Answering: 'https://www.linkedin.com'")
-            return "https://www.linkedin.com"
-
-        # Website/portfolio
-        if any(word in question_lower for word in ["website", "portfolio", "github"]) and ("url" in question_lower or "link" in question_lower):
-            log.info(f"[Smart default] Detected portfolio/website question: '{question}'. Leaving blank (optional)")
-            return ""
-
-        # Cover letter / summary questions (leave blank if not in config)
-        if any(phrase in question_lower for phrase in ["cover letter", "why do you want", "why are you interested", "tell us about yourself"]):
-            log.info(f"[Smart default] Detected essay/cover letter question: '{question}'. Leaving blank (optional)")
-            return ""
-
-        # Education level
-        if any(phrase in question_lower for phrase in ["education level", "highest degree", "level of education"]):
-            log.info(f"[Smart default] Detected education question: '{question}'. Answering: 'Bachelor's Degree'")
-            return "Bachelor's Degree"
-
-        # GPA questions
-        if "gpa" in question_lower:
-            log.info(f"[Smart default] Detected GPA question: '{question}'. Answering: '3.5'")
-            return "3.5"
-
-        # Employment status
-        if any(phrase in question_lower for phrase in ["currently employed", "employment status"]):
-            log.info(f"[Smart default] Detected employment status question: '{question}'. Answering: 'Yes'")
-            return "Yes"
-
-        # Yes/No questions (this is a catch-all, so put it last)
-        yes_no_patterns = ["are you", "do you", "have you", "will you", "can you", "did you", "would you"]
+        # Yes/No questions
+        yes_no_patterns = ["are you", "do you", "have you", "will you", "can you", "did you"]
         if any(pattern in question_lower for pattern in yes_no_patterns):
-            # Check for negative patterns that should be answered "No"
-            negative_patterns = [
-                "not authorized", "don't have", "haven't", "cannot", "can't", "won't",
-                "require sponsorship", "need sponsorship", "visa sponsorship",
-                "criminal", "convicted", "felony",
-                "disability", "disabled",
-                "non-compete", "non compete"
-            ]
+            # Check for negative patterns
+            negative_patterns = ["not authorized", "don't have", "haven't", "cannot", "can't", "won't"]
             if any(neg in question_lower for neg in negative_patterns):
                 log.info(f"[Smart default] Detected negative yes/no question: '{question}'. Answering: 'No'")
                 return "No"
@@ -1313,22 +1448,32 @@ class EasyApplyBot:
                 log.info(f"[Smart default] Detected yes/no question: '{question}'. Answering: 'Yes'")
                 return "Yes"
 
-        # Strategy 4: Interactive mode or log unanswered question
-        log.warning(f"[No match] Could not find answer for question: '{question}'")
+        # Years of experience questions
+        experience_patterns = ["how many years", "years of experience", "years' experience"]
+        if any(pattern in question_lower for pattern in experience_patterns):
+            log.info(f"[Smart default] Detected experience question: '{question}'. Answering: '10'")
+            return "10"
 
-        # If interactive mode is enabled, ask user for answer
-        if self.interactive_mode:
-            user_answer = self.ask_user_for_answer(question)
-            if user_answer == 'DISCARD_APPLICATION':
-                # Signal to discard the application
-                return 'DISCARD_APPLICATION'
-            elif user_answer:
-                return user_answer
-            # If user skipped or provided empty answer, fall through to save and return None
+        # Salary/compensation questions
+        if "salary" in question_lower or "compensation" in question_lower:
+            log.info(f"[Smart default] Detected salary question: '{question}'. Using config salary: '{self.salary}'")
+            return self.salary
 
-        # Save unanswered question for later review
-        self.save_unanswered_question(question)
-        log.info("Skipping this question - will be saved for manual review")
+        # Location questions
+        if "location" in question_lower or "where are you located" in question_lower or "based in" in question_lower:
+            if self.locations and len(self.locations) > 0:
+                location = self.locations[0]
+                log.info(f"[Smart default] Detected location question: '{question}'. Answering: '{location}'")
+                return location
+
+        # Availability/start date questions
+        if "when can you start" in question_lower or "availability" in question_lower or "earliest start date" in question_lower:
+            log.info(f"[Smart default] Detected availability question: '{question}'. Answering with standard response")
+            return "I am available to start two weeks after receiving an offer"
+
+        # Strategy 4: Return None to trigger auto-fill rules
+        # Don't log warning here - let the auto-fill system handle it
+        log.debug(f"[No pre-configured answer] No match in questions.yaml for: '{question}'")
         return None
 
     def load_page(self, sleep=0.1):
@@ -1408,6 +1553,17 @@ if __name__ == '__main__':
     locations: list = [l for l in parameters['locations'] if l is not None]
     positions: list = [p for p in parameters['positions'] if p is not None]
 
+    # Load auto-fill rules from config
+    auto_fill_rules = parameters.get('auto_fill_rules', {
+        'radio_buttons': [],
+        'dropdowns': [],
+        'text_inputs': []
+    })
+
+    # Load interactive mode settings
+    interactive_mode = parameters.get('interactive_mode', True)
+    interactive_pause_duration = parameters.get('interactive_pause_duration', 45)
+
     bot = EasyApplyBot(parameters['username'],
                        parameters['password'],
                        parameters['phone_number'],
@@ -1418,8 +1574,9 @@ if __name__ == '__main__':
                        blacklist=blacklist,
                        blackListTitles=blackListTitles,
                        experience_level=parameters.get('experience_level', []),
-                       years_of_experience=parameters.get('years_of_experience', 8),
-                       interactive_mode=parameters.get('interactive_mode', False)
+                       auto_fill_rules=auto_fill_rules,
+                       interactive_mode=interactive_mode,
+                       interactive_pause_duration=interactive_pause_duration
                        )
     bot.start_apply(positions, locations)
 

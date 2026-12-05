@@ -1,0 +1,142 @@
+username: # Insert your LinkedIn email here
+password: # Insert your LinkedIn password here
+phone_number: # Insert your phone number here
+
+profile_path: '' #can be empty, will default to 'C:\Users\<user>\AppData\Local\Google\Chrome\User Data\Default'
+
+positions:
+- Data
+- Analytics
+
+# Add more positions you want to search for
+
+locations:
+- Remote
+
+# Add more locations you want to search in
+
+salary: 100000-250000
+rate: 50
+
+# Default years of experience to use when bot encounters experience questions
+years_of_experience: 8
+
+# Interactive mode - pause when the bot encounters errors (unanswered required questions)
+# Set to true to pause and let you manually fill in missing fields
+interactive_mode: true
+
+# How long to pause (in seconds) when errors are detected and interactive_mode is true
+# This gives you time to manually fill in any missing required fields
+# Recommended: 30-60 seconds depending on form complexity
+interactive_pause_duration: 45
+
+# Auto-fill rules for questions without pre-configured answers
+# The bot will use these rules to intelligently fill unknown questions
+auto_fill_rules:
+  radio_buttons:
+    # Work authorization questions
+    - keywords: ["sponsorship", "visa", "require sponsorship"]
+      select: "No"
+
+    - keywords: ["authorized to work", "legally authorized"]
+      select: "Yes"
+
+    - keywords: ["eligible to work"]
+      select: "Yes"
+
+    # Current employment questions
+    - keywords: ["current employee", "currently employed by"]
+      select: "No"
+
+    - keywords: ["previously employed", "worked at", "ever been employed"]
+      select: "No"
+
+    # Diversity questions (recommend declining)
+    - keywords: ["gender"]
+      select: "Decline"
+
+    - keywords: ["race", "ethnicity"]
+      select: "Decline"
+
+    - keywords: ["veteran", "protected veteran"]
+      select: "not a protected veteran"
+
+    - keywords: ["disability"]
+      select: "don't have a disability"
+
+    - keywords: ["lgbtq"]
+      select: "Decline"
+
+    # Relocation and travel
+    - keywords: ["willing to relocate", "open to relocation"]
+      select: "No"
+
+    - keywords: ["willing to travel"]
+      select: "No"
+
+    # General yes/no questions (use carefully)
+    - keywords: ["remote work", "work remotely"]
+      select: "Yes"
+
+    - keywords: ["covered by a non-compete", "non-compete agreement"]
+      select: "No"
+
+    - keywords: ["personal relationships", "familial"]
+      select: "No"
+
+  dropdowns:
+    # Years of experience
+    - keywords: ["years of experience", "years' experience", "how many years"]
+      select: "8"  # Will try to find closest match like "5-7 years" or "8 years"
+
+    # Education level
+    - keywords: ["education", "highest level", "degree"]
+      select: "Master"  # Will match "Master's Degree", "Master's", etc.
+
+    # Notice period / availability
+    - keywords: ["notice period", "how soon", "when can you start"]
+      select: "2 weeks"  # Will match "2 weeks", "Two weeks", etc.
+
+    # Work authorization (if dropdown instead of radio)
+    - keywords: ["work authorization", "employment authorization"]
+      select: "authorized"  # Will match options containing "authorized"
+
+  text_inputs:
+    # Numeric questions
+    - keywords: ["how many", "number of"]
+      answer: "8"
+
+    # Website/portfolio (when you don't have one)
+    - keywords: ["website", "portfolio url", "personal website"]
+      answer: "N/A"
+
+    # LinkedIn/GitHub (fallback if not in questions.yaml)
+    - keywords: ["linkedin url", "linkedin profile"]
+      answer: "https://www.linkedin.com/in/your-profile"
+
+    - keywords: ["github", "github profile", "github url"]
+      answer: "N/A"
+
+    # References
+    - keywords: ["reference", "references available"]
+      answer: "Available upon request"
+
+# --------- Optional Parameters -------
+uploads:
+  Resume: /Users/bradohara/Desktop/LinkedIn-Easy-Apply-Bot/resume.pdf
+  Cover Letter: /Users/bradohara/Desktop/LinkedIn-Easy-Apply-Bot/coverletter.docx
+  #Photo: # PATH TO photo (optional)
+
+output_filename: 'output.csv'
+# blacklist:
+# - Company names you want to ignore
+# - Example: - Google
+# - Example: - Facebook
+
+experience_level:
+  # - 1 # Entry level
+  - 2 # Associate
+  - 3 # Mid-Senior level
+  - 4 # Director
+  # - 5 # Executive
+  # - 6 # Internship
