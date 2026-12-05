@@ -75,5 +75,5 @@ chrome.runtime.onInstalled.addListener(async () => {
     botRunning: false,
     shouldAutoStart: false
   });
-  console.log('LinkedIn Easy Apply Bot installed');
+  console.log('Easy Apply Assistant for LinkedIn installed');
 });

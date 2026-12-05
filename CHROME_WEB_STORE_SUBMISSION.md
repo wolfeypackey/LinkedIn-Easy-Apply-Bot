@@ -14,7 +14,7 @@ else is already prepared in this repo and the website repo.
 
 ## 0. Decide the name first
 
-The manifest currently says **"LinkedIn Easy Apply Bot"**. Two problems for review:
+The extension is named **"Easy Apply Assistant for LinkedIn"** (renamed from "LinkedIn Easy Apply Bot" on 4 Dec 2025). Why that pattern matters for review:
 
 1. Chrome Web Store policy rejects names that imply affiliation with a brand.
    A name that *starts* with "LinkedIn" is the common trigger. "… for LinkedIn"

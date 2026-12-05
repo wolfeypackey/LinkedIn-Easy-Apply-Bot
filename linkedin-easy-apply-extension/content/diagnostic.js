@@ -1,7 +1,7 @@
 // Diagnostic script to help debug extension issues
 // Run this in the browser console on LinkedIn to check what's working
 
-console.log('=== LinkedIn Easy Apply Bot Diagnostics ===');
+console.log('=== Easy Apply Assistant for LinkedIn Diagnostics ===');
 
 // 1. Check if content scripts loaded
 console.log('1. Content Script Check:');

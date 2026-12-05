@@ -36,7 +36,7 @@ The extension is not in the Chrome Web Store yet. You install it as an
 2. Open Chrome and go to `chrome://extensions`.
 3. Turn on **Developer mode** (top right).
 4. Click **Load unpacked** and select the unzipped folder.
-5. Pin the "LinkedIn Easy Apply Bot" icon to your toolbar.
+5. Pin the "Easy Apply Assistant for LinkedIn" icon to your toolbar.
 
 ### Configure
 

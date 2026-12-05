@@ -1,4 +1,4 @@
-# LinkedIn Easy Apply Bot - Chrome Extension
+# Easy Apply Assistant for LinkedIn - Chrome Extension
 
 A lightweight Chrome extension that automates LinkedIn Easy Apply job applications using your custom preferences.
 

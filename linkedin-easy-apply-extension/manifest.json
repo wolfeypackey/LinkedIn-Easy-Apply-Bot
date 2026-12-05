@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "LinkedIn Easy Apply Bot",
+  "name": "Easy Apply Assistant for LinkedIn",
   "version": "1.2.0",
   "description": "Automate LinkedIn Easy Apply applications with your custom preferences",
   "permissions": [
