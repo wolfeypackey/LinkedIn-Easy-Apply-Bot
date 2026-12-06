@@ -10,7 +10,7 @@ interviews.
 
 - Website: https://job-hunt-toolkit.lovable.app/
 - Personalized help (resume review, interview prep, search strategy):
-  **applybotai@gmail.com**
+  **bradgetsjobs@gmail.com**
 
 ---
 

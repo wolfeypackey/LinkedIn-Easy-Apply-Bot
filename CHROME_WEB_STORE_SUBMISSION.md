@@ -8,7 +8,7 @@ else is already prepared in this repo and the website repo.
 - Store-ready zip: `linkedin-easy-apply-extension-v1.2.0-store.zip` (manifest at the root, docs stripped)
 - Privacy policy URL: https://wolfeypackey.github.io/job-hunt-toolkit/privacy.html
 - Website: https://wolfeypackey.github.io/job-hunt-toolkit/
-- Support email: applybotai@gmail.com
+- Support email: bradgetsjobs@gmail.com
 
 ---
 
@@ -40,7 +40,7 @@ the privacy policy page to match.
 2. Pay the one-time **US$5** registration fee.
 3. Under **Account**, set:
    - Publisher display name: `Job Hunt Toolkit`
-   - Contact email: `applybotai@gmail.com`, then click **Verify** and
+   - Contact email: `bradgetsjobs@gmail.com`, then click **Verify** and
      confirm from the inbox. Google will not let you publish until this is
      verified.
    - Optionally verify the website `wolfeypackey.github.io` under
